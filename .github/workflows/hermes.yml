@@ -1,0 +1,60 @@
+name: Hermes (review)
+
+# Reviews by the s3ntin3l8-hermes bot: once automatically when a pull request
+# opens (or leaves draft), and on demand from a comment that starts with the
+# bot's name. Both call the shared workflow, which relays to the review server.
+#
+# Do NOT add `synchronize`: it would start a new review on every push. Do NOT
+# subscribe to `pull_request_review` or `pull_request_review_comment`: review
+# bodies name the bot and would trigger it again.
+#
+# SECURITY: the shared workflow runs on a self-hosted runner and this repo is
+# public. A fork pull request can edit this file, so the `if:` guards below are
+# not the trust boundary. The boundary is the runner's own job hook, which
+# refuses fork pull requests, plus the repo setting "Require approval for all
+# external contributors". Keep both.
+#
+# Pull requests from dependabot only see Dependabot secrets, so the HERMES_*
+# secrets must be set there as well.
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+  issue_comment:
+    types: [created]
+
+jobs:
+  auto-review:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login != 's3ntin3l8-hermes[bot]' &&
+      github.event.pull_request.user.login != 'github-actions[bot]' &&
+      github.event.pull_request.draft == false &&
+      !startsWith(github.event.pull_request.head.ref, 'mullion/task-')
+    permissions:
+      contents: read # all gh calls in the callee use the Hermes App token
+    uses: s3ntin3l8/.github/.github/workflows/hermes-review.yml@main
+    with:
+      mode: auto # review on trigger, no @mention needed
+      mention-trigger: s3ntin3l8-hermes
+      hermes-use-runs: true
+    secrets:
+      HERMES_APP_ID: ${{ secrets.HERMES_APP_ID }}
+      HERMES_APP_PRIVATE_KEY: ${{ secrets.HERMES_APP_PRIVATE_KEY }}
+      HERMES_API_KEY: ${{ secrets.HERMES_API_KEY }}
+
+  on-demand-review:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.actor != 's3ntin3l8-hermes[bot]' &&
+      contains(fromJSON('["MEMBER", "OWNER", "COLLABORATOR"]'), github.event.comment.author_association)
+    permissions:
+      contents: read # all gh calls in the callee use the Hermes App token
+    uses: s3ntin3l8/.github/.github/workflows/hermes-review.yml@main
+    with:
+      mention-trigger: s3ntin3l8-hermes # mode: on-demand is the reusable workflow's default
+      hermes-use-runs: true
+    secrets:
+      HERMES_APP_ID: ${{ secrets.HERMES_APP_ID }}
+      HERMES_APP_PRIVATE_KEY: ${{ secrets.HERMES_APP_PRIVATE_KEY }}
+      HERMES_API_KEY: ${{ secrets.HERMES_API_KEY }}
