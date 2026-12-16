@@ -21,10 +21,12 @@ model is loaded and has room, and only the proxy loads and unloads models.
 - Requests for the loaded model run in parallel, up to the model's limit.
 - A request for another model waits until the running ones are done. Only then is
   the model swapped, with explicit unload and load calls.
-- A waiting model gets its turn after `fairnessWaitSecs`, so a busy app cannot
-  starve the others. A freshly loaded model is served for at least `minTurnSecs`.
+- A waiting model gets its turn after `fairnessWaitSecs`, or sooner for a
+  [high priority](#priority-and-sharing) request. A freshly loaded model is
+  served for at least `minTurnSecs` as long as it has work.
+- Apps [share the slots](#priority-and-sharing) of a model.
 - Embedding requests run alongside the loaded model.
-- Each app has its own API key and priority.
+- Each app has its own API key.
 
 Out of scope for now: several GPU machines, hosted models, a database and an
 admin UI.
@@ -33,8 +35,8 @@ admin UI.
 
 ```sh
 cp config.example.yaml config.yaml   # then set the upstream URL, models and apps
-export PAPERLESS_AI_API_KEY="$(openssl rand -hex 32)"
-export CHAT_UI_API_KEY="$(openssl rand -hex 32)"
+export APP_ONE_API_KEY="$(openssl rand -hex 32)"
+export APP_TWO_API_KEY="$(openssl rand -hex 32)"
 go run ./cmd/server -config ./config.yaml
 ```
 
@@ -51,6 +53,9 @@ Change two settings in the app, nothing else:
 |---|---|---|
 | Base URL | `http://lmstudio.example:1234/v1` | `http://turnstile.example:8080/v1` |
 | API key | anything | the app's key from `config.yaml` |
+
+Any OpenAI client works with these two. The
+[priority header](#priority-and-sharing) is optional.
 
 The model names stay the same. Every app has to go through the proxy: one that
 still talks to LM Studio directly can unload a model under a running request.
@@ -69,6 +74,45 @@ Everything else is `404`, LM Studio's `/api/...` management endpoints included.
 The proxy sends no CORS headers, so it cannot be called from a web page on
 another origin.
 
+## Priority and sharing
+
+A request is `low`, `normal` or `high`. An app says so per request with a header:
+
+```
+X-Turnstile-Priority: high
+```
+
+Without it, the app's `priority` is used. A value above the app's `maxPriority`
+is lowered to it, without an error. The header is not sent on to LM Studio.
+
+When a slot of the loaded model is free, it goes to:
+
+1. the highest priority,
+2. then the app with the fewest requests running on that model,
+3. then the request that came first.
+
+So an app that is alone can use every slot. Two busy apps share four slots two
+and two.
+
+Nobody waits forever. A request that has waited `fairnessWaitSecs` goes first if
+its app had nothing running on that model for that long. A long backlog does not
+count as a reason to go first.
+
+Swapping the model:
+
+- A request for another model waits until the loaded one has nothing to do, or
+  at most `fairnessWaitSecs` before new requests for the loaded one are held
+  back. Running requests are never cut off.
+- A `high` chat request does not wait that long. It holds back the loaded model
+  as soon as its `minTurnSecs` are over, unless a `high` request is waiting for
+  the loaded model too.
+
+`maxParallel` limits how many chat requests an app runs at once. Embeddings do
+not count.
+
+On a model with `parallel: 1`, apps of equal priority are served in the order
+their requests came.
+
 ## Configuration
 
 See [`config.example.yaml`](config.example.yaml). `${VAR}` is replaced by the
@@ -83,7 +127,10 @@ variable is not set and other mistakes stop the server at startup.
 | `upstream.url` | required | LM Studio, without `/v1` |
 | `upstream.apiKey` | none | |
 | `models` | required | `name` (LM Studio's model key), `type` (`chat` or `embedding`), `parallel` |
-| `apps` | required | `name`, `apiKey` (up to 512 bytes, no spaces), `priority` (higher is served first) |
+| `apps` | required | `name`, `apiKey` (up to 512 bytes, no spaces) and the three below |
+| `apps[].priority` | `normal` | `low`, `normal` or `high`, for requests without the header |
+| `apps[].maxPriority` | `priority` | the highest the header may ask for; not below `priority` |
+| `apps[].maxParallel` | 0 (no limit) | chat requests running at once |
 | `scheduler.fairnessWaitSecs` | 120 | |
 | `scheduler.minTurnSecs` | 30 | |
 | `scheduler.loadTimeoutSecs` | 300 | |
@@ -108,7 +155,7 @@ carries `Retry-After`.
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid_request` | the body is not a JSON object with one `model` string |
+| 400 | `invalid_request` | the body is not a JSON object with one `model` string, or `X-Turnstile-Priority` is unknown |
 | 400 | `invalid_model_type` | a chat model on the embeddings endpoint, or the reverse |
 | 401 | `invalid_api_key` | missing or wrong key |
 | 404 | `model_not_found` | the model is not configured |

@@ -7,13 +7,15 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/s3ntin3l8/llm-turnstile/internal/scheduler"
 )
 
 // The sections without defaults.
 const (
 	upstream = "upstream: {url: \"http://lmstudio.example:1234\"}\n"
 	models   = "models: [{name: vendor/chat, type: chat, parallel: 2}]\n"
-	apps     = "apps: [{name: one, apiKey: placeholder-one, priority: 1}]\n"
+	apps     = "apps: [{name: one, apiKey: placeholder-one, priority: low}]\n"
 	minimal  = upstream + models + apps
 )
 
@@ -130,8 +132,8 @@ func TestLoadCommentOnlyFile(t *testing.T) {
 }
 
 func TestLoadExample(t *testing.T) {
-	t.Setenv("PAPERLESS_AI_API_KEY", "placeholder-one")
-	t.Setenv("CHAT_UI_API_KEY", "placeholder-two")
+	t.Setenv("APP_ONE_API_KEY", "placeholder-one")
+	t.Setenv("APP_TWO_API_KEY", "placeholder-two")
 	cfg, err := Load("../../config.example.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +173,12 @@ func TestLoadRejectsBadSections(t *testing.T) {
 		"app key spaces":         {app("name: a, apiKey: \"" + secret + " x\""), "must not contain spaces"},
 		"app name twice":         {upstream + models + "apps: [{name: a, apiKey: x}, {name: a, apiKey: y}]", "used twice"},
 		"app key twice":          {upstream + models + "apps: [{name: a, apiKey: " + secret + "}, {name: b, apiKey: " + secret + "}]", "the same apiKey"},
-		"key as priority":        {app("name: a, apiKey: x, priority: " + secret), "parse config"},
+		"key as priority":        {app("name: a, apiKey: x, priority: " + secret), "priority must be low, normal or high"},
+		"key as max priority":    {app("name: a, apiKey: x, maxPriority: " + secret), "maxPriority must be low, normal or high"},
+		"number as priority":     {app("name: a, apiKey: x, priority: 1"), "priority must be low, normal or high"},
+		"max below priority":     {app("name: a, apiKey: x, priority: high, maxPriority: normal"), "maxPriority must not be below"},
+		"max below default":      {app("name: a, apiKey: x, maxPriority: low"), "maxPriority must not be below"},
+		"negative max parallel":  {app("name: a, apiKey: x, maxParallel: -1"), "maxParallel must not be negative"},
 		"key as app":             {upstream + models + "apps: [" + secret + "]", "parse config"},
 		"zero read timeout":      {minimal + "http: {readTimeoutSecs: 0}", "http.readTimeoutSecs"},
 		"negative read timeout":  {minimal + "http: {readTimeoutSecs: -1}", "http.readTimeoutSecs"},
@@ -197,6 +204,25 @@ func TestLoadRejectsBadSections(t *testing.T) {
 				t.Errorf("error shows the key: %v", err)
 			}
 		})
+	}
+}
+
+func TestAppPriorities(t *testing.T) {
+	const low, normal, high = scheduler.PriorityLow, scheduler.PriorityNormal, scheduler.PriorityHigh
+	cases := map[string]struct {
+		app          App
+		def, highest scheduler.Priority
+	}{
+		"nothing set":   {App{}, normal, normal},
+		"priority only": {App{Priority: "low"}, low, low},
+		"both":          {App{Priority: "Low", MaxPriority: "HIGH"}, low, high},
+		"max only":      {App{MaxPriority: "high"}, normal, high},
+	}
+	for name, tc := range cases {
+		def, highest, err := tc.app.Priorities()
+		if err != nil || def != tc.def || highest != tc.highest {
+			t.Errorf("%s: %v, %v, %v; want %v, %v", name, def, highest, err, tc.def, tc.highest)
+		}
 	}
 }
 

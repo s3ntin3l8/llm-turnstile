@@ -32,7 +32,7 @@ type Snapshot struct {
 type Entry struct {
 	App      string
 	Model    string
-	Priority int
+	Priority Priority
 	Elapsed  time.Duration // time spent running, or waiting
 }
 

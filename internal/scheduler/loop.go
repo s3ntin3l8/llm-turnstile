@@ -16,6 +16,8 @@ type state struct {
 	queue   []*waiter // in arrival order
 	running map[*Lease]bool
 	seq     uint64
+	// served is when each app last had a request on a model end.
+	served map[share]time.Time
 
 	// loaded holds the configured models the backend last reported. Nothing is
 	// granted from it unless confirmed is true.
@@ -35,6 +37,11 @@ type state struct {
 	op       *operation // the backend operation under way, if any
 	draining string     // the model waiting for requests to finish, if any
 	closing  bool
+}
+
+// share is what slots are shared by: one app on one model.
+type share struct {
+	app, model string
 }
 
 type waiter struct {
@@ -108,6 +115,7 @@ func (s *Scheduler) release(l *Lease, outcome Outcome) {
 		return
 	}
 	delete(s.running, l)
+	s.served[share{l.req.App, l.req.Model}] = time.Now()
 	if outcome == OutcomeModelLost {
 		delete(s.loaded, l.req.Model)
 		if l.req.Model == s.turnModel {
@@ -140,33 +148,33 @@ func (s *Scheduler) step() {
 		return
 	}
 
-	order := s.order()
+	isChat := func(w *waiter) bool { return s.isChat(w.req.Model) }
 	isEmbedding := func(w *waiter) bool { return !s.isChat(w.req.Model) }
 	if s.embeddingsDue {
-		s.admit(order, isEmbedding)
+		s.admit(isEmbedding)
 		s.embeddingsDue = false
 	}
 
-	// The next model to load is that of the first waiter, in serving order,
-	// whose model is not loaded.
-	var next *waiter
-	if i := slices.IndexFunc(order, func(w *waiter) bool { return !s.loaded[w.req.Model] }); i >= 0 {
-		next = order[i]
+	// An overdue or urgent waiter stops admissions for the loaded chat model.
+	// Asked before every grant, because granting the last high request of the
+	// loaded model can make another one urgent.
+	for s.forcing() == nil && s.grant(isChat) {
 	}
-	// An overdue one stops admissions for the loaded chat model, once that model
-	// has had its minimum turn.
-	forced := next != nil && s.overdue(next) && !s.inTurn()
-	if !forced {
-		s.admit(order, func(w *waiter) bool { return s.isChat(w.req.Model) })
-	}
+	next := s.forcing()
 	chatBusy := s.chatRunning()
-	if !forced && chatBusy {
-		next = nil // the loaded model keeps its turn
+	// Without one, the loaded model keeps its turn while it has requests. After
+	// that the next model is that of the first waiter, in swap order, whose
+	// model is not loaded.
+	if next == nil && !chatBusy {
+		order := s.swapOrder()
+		if i := slices.IndexFunc(order, func(w *waiter) bool { return !s.loaded[w.req.Model] }); i >= 0 {
+			next = order[i]
+		}
 	}
 	// Embeddings carry on while chat requests drain. Once only they are in the
 	// way of an operation, they are held back too.
 	if next == nil || chatBusy {
-		s.admit(order, isEmbedding)
+		s.admit(isEmbedding)
 	}
 	if next == nil {
 		return
@@ -261,31 +269,59 @@ func (s *Scheduler) finish(r opResult) {
 			}
 			// The new model's waiters go first, however short the turn. Otherwise an
 			// overdue waiter for another model could swap back before anything ran.
-			s.admit(s.order(), forTarget)
+			s.admit(forTarget)
 		}
 	}
 }
 
-// order lists the queue in serving order: overdue waiters, longest waiting
-// first, then the rest by priority and arrival. Fairness overrides priority.
-func (s *Scheduler) order() []*waiter {
+// swapOrder lists the queue in the order that chooses the next model: overdue
+// waiters, longest waiting first, then the rest by priority and arrival.
+func (s *Scheduler) swapOrder() []*waiter {
 	order := slices.Clone(s.queue)
 	slices.SortStableFunc(order, func(a, b *waiter) int {
-		switch x, y := s.overdue(a), s.overdue(b); {
-		case x && y:
-			return 0
-		case x:
-			return -1
-		case y:
-			return 1
+		x, y := s.overdue(a), s.overdue(b)
+		if x || y {
+			return trueFirst(x, y)
 		}
 		return cmp.Compare(b.req.Priority, a.req.Priority)
 	})
 	return order
 }
 
+// compareSlot orders two waiters for a free slot of a loaded model; equal ones
+// go by arrival. A starved one comes first, then the higher priority, then the
+// app with the fewest requests on the model. The counts change with every grant.
+func (s *Scheduler) compareSlot(a, b *waiter) int {
+	x, y := s.starved(a), s.starved(b)
+	if x || y {
+		return trueFirst(x, y)
+	}
+	return cmp.Or(
+		cmp.Compare(b.req.Priority, a.req.Priority),
+		cmp.Compare(s.runningShare(a.req), s.runningShare(b.req)),
+	)
+}
+
+func trueFirst(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	}
+	return 1
+}
+
 func (s *Scheduler) overdue(w *waiter) bool {
 	return time.Since(w.since) >= s.cfg.FairnessWait
+}
+
+// starved reports whether an overdue waiter's app has had nothing on the model
+// for FairnessWait. Looking only at what runs now would let a backlog take
+// every slot of a model that serves one request at a time.
+func (s *Scheduler) starved(w *waiter) bool {
+	return s.overdue(w) && s.runningShare(w.req) == 0 &&
+		time.Since(s.served[share{w.req.App, w.req.Model}]) >= s.cfg.FairnessWait
 }
 
 // inTurn reports whether the model the last switch loaded is still within its
@@ -294,38 +330,107 @@ func (s *Scheduler) inTurn() bool {
 	return s.turnModel != "" && time.Now().Before(s.turnEnd)
 }
 
-// untilForced is the time until a waiter for an unloaded model starts to stop
-// admissions: when it is overdue and the current turn is over.
-func (s *Scheduler) untilForced() (time.Duration, bool) {
+// forcesIn is how long until w, which waits for a model that is not loaded,
+// stops admissions for the loaded chat model: when it is overdue, or at once if
+// it is urgent, but not before the current turn is over. highWaiting is
+// s.highWaiting().
+func (s *Scheduler) forcesIn(w *waiter, highWaiting bool) time.Duration {
+	d := s.cfg.FairnessWait - time.Since(w.since)
+	if w.req.Priority == PriorityHigh && s.isChat(w.req.Model) && !highWaiting {
+		d = 0 // urgent
+	}
+	if s.inTurn() {
+		d = max(d, time.Until(s.turnEnd))
+	}
+	return d
+}
+
+// highWaiting reports whether a high request waits for a loaded chat model and
+// is not held back by its app's limit.
+func (s *Scheduler) highWaiting() bool {
+	return slices.ContainsFunc(s.queue, func(w *waiter) bool {
+		return w.req.Priority == PriorityHigh && s.isChat(w.req.Model) && s.loaded[w.req.Model] && !s.capped(w.req)
+	})
+}
+
+// forcing returns the first waiter in swap order that stops admissions now, or
+// nil.
+func (s *Scheduler) forcing() *waiter {
+	high := s.highWaiting()
+	order := s.swapOrder()
+	i := slices.IndexFunc(order, func(w *waiter) bool { return !s.loaded[w.req.Model] && s.forcesIn(w, high) <= 0 })
+	if i < 0 {
+		return nil
+	}
+	return order[i]
+}
+
+// untilForced is the time until the next waiter starts to stop admissions. Only
+// time passing is covered: every other change is an event, after which step runs.
+func (s *Scheduler) untilForced() (next time.Duration, ok bool) {
+	high := s.highWaiting()
 	for _, w := range s.queue {
 		if s.loaded[w.req.Model] {
 			continue
 		}
-		d := s.cfg.FairnessWait - time.Since(w.since)
-		if s.inTurn() {
-			d = max(d, time.Until(s.turnEnd))
-		}
-		if d > 0 {
-			return d, true // the queue is in arrival order
+		if d := s.forcesIn(w, high); d > 0 && (!ok || d < next) {
+			next, ok = d, true
 		}
 	}
-	return 0, false
+	return next, ok
 }
 
-// admit grants leases to the matching waiters whose model is loaded and below
-// its limit.
-func (s *Scheduler) admit(order []*waiter, match func(*waiter) bool) {
-	for _, w := range order {
-		model := w.req.Model
-		if w.lease != nil || !s.confirmed || !s.loaded[model] || !match(w) || s.runningFor(model) >= s.limit(model) {
-			continue
-		}
-		s.seq++
-		w.lease = &Lease{s: s, req: w.req, seq: s.seq, started: time.Now()}
-		s.running[w.lease] = true
-		s.dequeue(w)
-		w.reply <- reply{lease: w.lease}
+// admit grants leases to the matching waiters for as long as there is room.
+func (s *Scheduler) admit(match func(*waiter) bool) {
+	for s.grant(match) {
 	}
+}
+
+// grant gives one lease to the matching waiter that is next for a slot, and
+// reports whether there was one.
+func (s *Scheduler) grant(match func(*waiter) bool) bool {
+	var free []*waiter // in arrival order
+	for _, w := range s.queue {
+		model := w.req.Model
+		if s.confirmed && s.loaded[model] && match(w) && s.runningFor(model) < s.limit(model) && !s.capped(w.req) {
+			free = append(free, w)
+		}
+	}
+	if len(free) == 0 {
+		return false
+	}
+	w := slices.MinFunc(free, s.compareSlot)
+	s.seq++
+	w.lease = &Lease{s: s, req: w.req, seq: s.seq, started: time.Now()}
+	s.running[w.lease] = true
+	s.dequeue(w)
+	w.reply <- reply{lease: w.lease}
+	return true
+}
+
+// capped reports whether the app's own limit keeps the request from running.
+func (s *Scheduler) capped(req Request) bool {
+	limit := s.cfg.MaxParallel[req.App]
+	if limit == 0 || !s.isChat(req.Model) {
+		return false
+	}
+	n := 0
+	for l := range s.running {
+		if l.req.App == req.App && s.isChat(l.req.Model) {
+			n++
+		}
+	}
+	return n >= limit
+}
+
+// runningShare counts the requests of req's app on req's model.
+func (s *Scheduler) runningShare(req Request) (n int) {
+	for l := range s.running {
+		if l.req.App == req.App && l.req.Model == req.Model {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Scheduler) dequeue(w *waiter) {

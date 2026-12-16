@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 )
@@ -39,13 +40,20 @@ type Config struct {
 	// alongside the chat model.
 	Embedding map[string]int
 
-	// FairnessWait is how long a request for a model that is not loaded waits
-	// before it overrides priorities and forces a swap: admissions for the
-	// loaded chat model stop, and the swap follows once its requests have
-	// finished. Default 2 minutes.
+	// MaxParallel is how many chat requests an app may have running at once. An
+	// app that is not listed, or listed with 0, has no limit of its own.
+	MaxParallel map[string]int
+
+	// FairnessWait is how long a request waits before it counts as overdue. An
+	// overdue request for a model that is not loaded forces a swap: admissions
+	// for the loaded chat model stop, and the swap follows once its requests
+	// have finished. An overdue request for a loaded model goes ahead of all
+	// others only if its app has had nothing running on that model for this
+	// long, so that a backlog gets a turn and cannot take over. Default 2
+	// minutes.
 	FairnessWait time.Duration
 	// MinTurn is how long a chat model that was just loaded is served before an
-	// overdue request can stop its admissions, so that two busy sides do not
+	// overdue or urgent request can stop its admissions, so that two busy sides do not
 	// swap after every few requests. It never keeps a model with nothing to do
 	// loaded. Default 30 seconds.
 	MinTurn       time.Duration
@@ -64,10 +72,37 @@ var (
 	ErrClosed             = errors.New("scheduler closed")
 )
 
+// Priority says how soon a request wants to be served. The zero value is
+// PriorityNormal.
+type Priority int
+
+// The priorities. A PriorityHigh request for a chat model that is not loaded
+// does not wait for FairnessWait, unless the loaded model has such a request
+// waiting too.
+const (
+	PriorityLow Priority = iota - 1
+	PriorityNormal
+	PriorityHigh
+)
+
+var priorityNames = map[Priority]string{PriorityLow: "low", PriorityNormal: "normal", PriorityHigh: "high"}
+
+// ParsePriority reads "low", "normal" or "high", in any case.
+func ParsePriority(s string) (Priority, bool) {
+	for p, name := range priorityNames {
+		if strings.EqualFold(s, name) {
+			return p, true
+		}
+	}
+	return PriorityNormal, false
+}
+
+func (p Priority) String() string { return priorityNames[p] }
+
 // Request describes who wants to use which model.
 type Request struct {
 	App      string
-	Priority int // higher is served first
+	Priority Priority
 	Model    string
 }
 
@@ -128,6 +163,12 @@ func New(cfg Config, backend Backend) (*Scheduler, error) {
 			seen[name] = true
 		}
 	}
+	for app, limit := range cfg.MaxParallel {
+		if limit < 0 {
+			return nil, fmt.Errorf("scheduler: app %q: negative limit", app)
+		}
+	}
+	cfg.MaxParallel = maps.Clone(cfg.MaxParallel)
 	cfg.Chat = maps.Clone(cfg.Chat)
 	cfg.Embedding = maps.Clone(cfg.Embedding)
 	for _, d := range []struct {
@@ -160,6 +201,7 @@ func New(cfg Config, backend Backend) (*Scheduler, error) {
 		state: state{
 			running: map[*Lease]bool{},
 			loaded:  map[string]bool{},
+			served:  map[share]time.Time{},
 		},
 	}
 	go s.loop()

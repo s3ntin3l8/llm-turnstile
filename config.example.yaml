@@ -37,14 +37,22 @@ models:
     type: embedding
     parallel: 4
 
-# One entry per app, each with its own key. A higher priority is served first.
+# One entry per app, each with its own key. All settings but name and apiKey
+# are optional:
+#   priority     low, normal (default) or high; used when a request names none
+#   maxPriority  the highest a request may ask for with the
+#                X-Turnstile-Priority header (default: the same as priority)
+#   maxParallel  chat requests it may have running at once (default 0: no limit)
 apps:
-  - name: "paperless-ai"
-    apiKey: "${PAPERLESS_AI_API_KEY}"
-    priority: 1
-  - name: "chat-ui"
-    apiKey: "${CHAT_UI_API_KEY}"
-    priority: 2
+  - name: "app-one" # background work
+    apiKey: "${APP_ONE_API_KEY}"
+    priority: low
+    maxPriority: normal
+    maxParallel: 2
+  - name: "app-two" # someone is waiting for the answer
+    apiKey: "${APP_TWO_API_KEY}"
+    priority: normal
+    maxPriority: high
 
 scheduler:
   fairnessWaitSecs: 120 # a waiting model gets its turn after this long

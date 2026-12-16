@@ -85,8 +85,8 @@ func newRig(t *testing.T, changes ...setup) *rig {
 			{Name: embed, Type: config.TypeEmbedding, Parallel: parallel[embed]},
 		},
 		Apps: []config.App{
-			{Name: "one", APIKey: keyOne, Priority: 1},
-			{Name: "two", APIKey: keyTwo, Priority: 2},
+			{Name: "one", APIKey: keyOne},
+			{Name: "two", APIKey: keyTwo},
 		},
 		Limits: config.LimitsConfig{MaxBodyMiB: 1, MaxBufferedMiB: 64},
 	}
@@ -267,7 +267,7 @@ func TestForwardedRequest(t *testing.T) {
 	resp := r.send(http.MethodPost, "/v1/chat/completions?token=hunter2", keyOne, strings.NewReader(sent),
 		"Content-Type", "application/json", "Accept", "text/event-stream", "Cookie", "session=hunter2",
 		"X-Forwarded-For", "192.0.2.1", "X-Real-Ip", "192.0.2.1", "Forwarded", "for=192.0.2.1",
-		"Accept-Encoding", "gzip", "X-Custom", "hunter2").wait()
+		"Accept-Encoding", "gzip", "X-Custom", "hunter2", "X-Turnstile-Priority", "low").wait()
 	if resp.status != http.StatusOK || resp.body != `{"ok":true}` {
 		t.Fatalf("got %d %q %v", resp.status, resp.body, resp.err)
 	}
@@ -279,7 +279,7 @@ func TestForwardedRequest(t *testing.T) {
 		t.Errorf("forwarded %q %v", got.URL.RawQuery, got.Header)
 	}
 	for _, name := range []string{"Cookie", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
-		"X-Real-Ip", "Forwarded", "Accept-Encoding", "X-Custom"} {
+		"X-Real-Ip", "Forwarded", "Accept-Encoding", "X-Custom", "X-Turnstile-Priority"} {
 		if v := got.Header.Get(name); v != "" {
 			t.Errorf("forwarded %s: %q", name, v)
 		}
@@ -357,6 +357,73 @@ func TestDisconnectWhileRunning(t *testing.T) {
 			r.idle()
 		})
 	}
+}
+
+// Each request is queued behind a held one, where its priority can be read.
+func TestPriorityHeader(t *testing.T) {
+	r := newRig(t, func(cfg *config.Config, _ *timings) {
+		cfg.Apps[0].Priority, cfg.Apps[0].MaxPriority = "low", "normal"
+	})
+	held := r.ask(keyOne, chatB, "hold") // chat-b serves one at a time
+	r.running(1)
+
+	var calls []call
+	for i, tc := range []struct {
+		key    string
+		header []string // none or the header's value
+		want   scheduler.Priority
+	}{
+		{keyOne, nil, scheduler.PriorityLow},
+		{keyOne, []string{""}, scheduler.PriorityLow},
+		{keyOne, []string{"Normal"}, scheduler.PriorityNormal},
+		{keyOne, []string{"HIGH"}, scheduler.PriorityNormal}, // above maxPriority
+		{keyTwo, nil, scheduler.PriorityNormal},
+		{keyTwo, []string{"high"}, scheduler.PriorityNormal}, // maxPriority defaults to priority
+		{keyTwo, []string{"low"}, scheduler.PriorityLow},
+	} {
+		var header []string
+		if tc.header != nil {
+			header = []string{"x-turnstile-priority", tc.header[0]}
+		}
+		calls = append(calls, r.send(http.MethodPost, path(chatB), tc.key, body(chatB, ""), header...))
+		r.queued(i + 1)
+		if got := r.service.scheduler.Snapshot().Queued[i].Priority; got != tc.want {
+			t.Errorf("case %d: priority = %v, want %v", i, got, tc.want)
+		}
+	}
+	r.lm.open()
+	held.ok()
+	for _, c := range calls {
+		c.ok()
+	}
+}
+
+func TestUnknownPriorityIsRefused(t *testing.T) {
+	r := newRig(t)
+	for _, value := range []string{"urgent", "1", "high, low"} {
+		resp := r.send(http.MethodPost, path(chatA), keyOne, body(chatA, ""), "X-Turnstile-Priority", value).wait()
+		if resp.status != http.StatusBadRequest || resp.code() != "invalid_request" ||
+			!strings.Contains(resp.body, "X-Turnstile-Priority") {
+			t.Errorf("%q: got %d %q %v", value, resp.status, resp.body, resp.err)
+		}
+	}
+	if probes, started, _ := r.lm.counts(); probes != 0 || started != 0 {
+		t.Errorf("refused requests reached the model server: %d probes, %d requests", probes, started)
+	}
+}
+
+// The app's limit from the config reaches the scheduler.
+func TestMaxParallelFromConfig(t *testing.T) {
+	r := newRig(t, func(cfg *config.Config, _ *timings) { cfg.Apps[0].MaxParallel = 1 })
+	first := r.ask(keyOne, chatA, "hold") // chat-a serves two at a time
+	r.running(1)
+	second := r.ask(keyOne, chatA, "")
+	r.queued(1)
+	r.ask(keyTwo, chatA, "").ok()
+	r.queued(1)
+	r.lm.open()
+	first.ok()
+	second.ok()
 }
 
 func TestModelRequestErrors(t *testing.T) {

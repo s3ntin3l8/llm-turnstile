@@ -73,6 +73,10 @@ func newService(cfg config.Config, t timings) (*service, error) {
 			sc.Embedding[m.Name] = m.Parallel
 		}
 	}
+	sc.MaxParallel = map[string]int{}
+	for _, a := range cfg.Apps {
+		sc.MaxParallel[a.Name] = a.MaxParallel
+	}
 	sched, err := scheduler.New(sc, client)
 	if err != nil {
 		return nil, err

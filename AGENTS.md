@@ -77,10 +77,21 @@ this list as the codebase grows:
   call and releasing.
 - **The scheduler loop never blocks on a backend call**, and backend calls use the scheduler's own
   contexts, so no client can cancel a load.
+- **A free slot goes by priority, then to the app with the fewest requests running on that
+  model, then by arrival**, chosen anew for every grant, since each grant changes the counts.
+  Slots are work-conserving: one stays empty only if nobody may use it (swap under way,
+  admissions stopped, or the app's `maxParallel`).
+- **An overdue waiter for a loaded model goes first only if its app has had nothing running on
+  that model for `FairnessWait`.** All of a backlog becomes overdue, which would undo priority
+  and sharing. "Nothing running now" is not enough: with one slot that is true at every grant.
+  For choosing the next model, overdue waiters come first, longest waiting first.
+- **A high request for a chat model that is not loaded is urgent:** it stops admissions once the
+  loaded model's `MinTurn` is over, unless a high request that could be served (not held back
+  by `maxParallel`) waits for the loaded model. This is asked again before every grant.
 - **A finished load grants before anything else is decided.** Otherwise an overdue waiter for
   another model swaps back before anything has run, and the two swap forever.
 - **A freshly loaded chat model gets a minimum turn** (`Config.MinTurn`). Until it ends, overdue
-  waiters do not stop its admissions, so an overdue request waits for the fairness time or the
+  and urgent waiters do not stop its admissions, so an overdue request waits for the fairness time or the
   rest of the turn, whichever is longer, plus the drain. The turn never keeps an idle model
   loaded, and ends early if the model is lost or a chat switch fails.
 - **Every model request holds a lease while it is upstream**, and releases it only when that
