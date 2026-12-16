@@ -357,12 +357,14 @@ func (s *Scheduler) highWaiting() bool {
 // nil.
 func (s *Scheduler) forcing() *waiter {
 	high := s.highWaiting()
-	order := s.swapOrder()
-	i := slices.IndexFunc(order, func(w *waiter) bool { return !s.loaded[w.req.Model] && s.forcesIn(w, high) <= 0 })
-	if i < 0 {
+	forces := func(w *waiter) bool { return !s.loaded[w.req.Model] && s.forcesIn(w, high) <= 0 }
+	// This is asked before every grant, and mostly nobody forces: do not sort
+	// the queue for that.
+	if !slices.ContainsFunc(s.queue, forces) {
 		return nil
 	}
-	return order[i]
+	order := s.swapOrder()
+	return order[slices.IndexFunc(order, forces)]
 }
 
 // untilForced is the time until the next waiter starts to stop admissions. Only
