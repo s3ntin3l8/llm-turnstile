@@ -2,7 +2,9 @@ name: Hermes (review)
 
 # Reviews by the s3ntin3l8-hermes bot: once automatically when a pull request
 # opens (or leaves draft), and on demand from a comment that starts with the
-# bot's name. Both call the shared workflow, which relays to the review server.
+# bot's name, on a pull request (review) or an issue (triage). Both call the
+# shared workflow, which relays to the review server. A job holds its runner
+# until the review ends, so keep at least two runners for this repo.
 #
 # Do NOT add `synchronize`: it would start a new review on every push. Do NOT
 # subscribe to `pull_request_review` or `pull_request_review_comment`: review
