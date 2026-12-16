@@ -429,6 +429,24 @@ func TestWaitingEmbeddingsRunBeforeAnOverdueSwapBack(t *testing.T) {
 	})
 }
 
+// A request competing with a load cancels it, even one for a loaded model.
+func TestNothingIsGrantedDuringALoad(t *testing.T) {
+	run(t, func(h *harness) {
+		h.acquire("e").releaseAfter(load)
+		h.acquire("a").releaseAfter(load)
+		h.f.loadTime = 30 * time.Second
+		f := h.acquire("f")
+		h.wait(time.Second)
+		a, e := h.acquire("a"), h.acquire("e")
+		a.wantWaiting()
+		e.wantWaiting()
+		h.wait(time.Minute)
+		f.wantGranted()
+		a.wantGranted()
+		e.wantGranted()
+	})
+}
+
 // Loading an embedding model is a load like any other: it waits for chat
 // requests, under the same fairness rule.
 func TestEmbeddingLoadWaitsForChatRequests(t *testing.T) {
