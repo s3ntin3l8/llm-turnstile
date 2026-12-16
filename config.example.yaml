@@ -56,3 +56,4 @@ scheduler:
 limits:
   maxRequestSecs: 900 # time on the GPU; queueing does not count
   maxBodyMiB: 64 # requests can carry page images as base64
+  maxBufferedMiB: 512 # all bodies being read, queued or running; more get a 503

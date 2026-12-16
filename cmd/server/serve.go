@@ -51,6 +51,7 @@ func timingsFrom(cfg config.Config) timings {
 // service is the proxy with everything behind it.
 type service struct {
 	server    *http.Server
+	proxy     *proxy.Proxy
 	scheduler *scheduler.Scheduler
 	handlers  sync.WaitGroup
 	shutdown  time.Duration
@@ -85,11 +86,12 @@ func newService(cfg config.Config, t timings) (*service, error) {
 		Apps:        cfg.Apps,
 		MaxRequest:  t.maxRequest,
 		MaxBody:     int64(cfg.Limits.MaxBodyMiB) << 20,
+		MaxBuffered: int64(cfg.Limits.MaxBufferedMiB) << 20,
 		BodyTimeout: t.body,
 		ListTimeout: t.list,
 	}, sched, client)
 
-	s := &service{scheduler: sched, shutdown: t.shutdown}
+	s := &service{proxy: api, scheduler: sched, shutdown: t.shutdown}
 	s.server = httpapi.New(cfg, api)
 	handler := s.server.Handler
 	s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

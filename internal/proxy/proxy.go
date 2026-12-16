@@ -40,6 +40,9 @@ type Options struct {
 	MaxRequest time.Duration
 	// MaxBody is the largest request body accepted, in bytes.
 	MaxBody int64
+	// MaxBuffered bounds all request bodies held at once, in bytes. It must be
+	// at least MaxBody.
+	MaxBuffered int64
 	// BodyTimeout is how long an app may take to send its request body.
 	BodyTimeout time.Duration
 	// ListTimeout bounds GET /v1/models.
@@ -53,6 +56,7 @@ type Proxy struct {
 	lister    ModelLister
 	types     map[string]string // model name to type
 	apps      []app
+	bodies    budget
 }
 
 // app holds its key in a buffer of fixed size, so that comparing takes the same
@@ -64,7 +68,7 @@ type app struct {
 
 // New returns a proxy. Requests are forwarded only with a lease from s.
 func New(opts Options, s *scheduler.Scheduler, lister ModelLister) *Proxy {
-	p := &Proxy{opts: opts, scheduler: s, lister: lister, types: map[string]string{}}
+	p := &Proxy{opts: opts, scheduler: s, lister: lister, types: map[string]string{}, bodies: budget{max: opts.MaxBuffered}}
 	for _, m := range opts.Models {
 		p.types[m.Name] = m.Type
 	}
@@ -75,6 +79,9 @@ func New(opts Options, s *scheduler.Scheduler, lister ModelLister) *Proxy {
 	}
 	return p
 }
+
+// Buffered reports the bytes reserved for request bodies.
+func (p *Proxy) Buffered() int64 { return p.bodies.held() }
 
 // ServeHTTP serves the three endpoints. Everything else is not found, above all
 // the model server's management API, which only the scheduler may use.
@@ -154,10 +161,29 @@ func (p *Proxy) listModels(w http.ResponseWriter, r *http.Request, _ config.App)
 // forwardTo returns the handler of an endpoint that needs a model of the type.
 func (p *Proxy) forwardTo(path, modelType string) func(http.ResponseWriter, *http.Request, config.App) {
 	return func(w http.ResponseWriter, r *http.Request, a config.App) {
+		// The body stays in memory until the handler returns, queued and running
+		// time included, so room for it is reserved before it is read.
+		if r.ContentLength > p.opts.MaxBody {
+			refuseUnread(w, errTooLarge)
+			return
+		}
+		reserved := r.ContentLength
+		if reserved < 0 {
+			reserved = p.opts.MaxBody // the length is not known yet
+		}
+		if !p.bodies.reserve(reserved) {
+			refuseUnread(w, errOverloaded)
+			return
+		}
+		// Deferred, so that a panic with http.ErrAbortHandler gives it back too.
+		defer func() { p.bodies.release(reserved) }()
+
 		body, ok := p.readBody(w, r)
 		if !ok {
 			return
 		}
+		p.bodies.release(reserved - int64(len(body)))
+		reserved = int64(len(body))
 		model, err := modelOf(body)
 		if err != nil {
 			writeError(w, apiError{http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error()})
@@ -189,13 +215,6 @@ func (p *Proxy) forwardTo(path, modelType string) func(http.ResponseWriter, *htt
 // readBody reads the whole request body before the request is queued: the model
 // is in it, and a queued request should not depend on the app still sending.
 func (p *Proxy) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	tooLarge := apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large",
-		"the request body is too large"}
-	if r.ContentLength > p.opts.MaxBody {
-		w.Header().Set("Connection", "close")
-		writeError(w, tooLarge)
-		return nil, false
-	}
 	// The server's read timeout is meant for headers and small bodies, so the
 	// body gets its own. Without a body, net/http is already watching the
 	// connection, and a deadline would cancel the request.
@@ -207,7 +226,7 @@ func (p *Proxy) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) 
 	var maxBytes *http.MaxBytesError
 	switch {
 	case errors.As(err, &maxBytes):
-		writeError(w, tooLarge)
+		writeError(w, errTooLarge)
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		writeError(w, apiError{http.StatusRequestTimeout, "invalid_request_error", "request_timeout",
 			"the request body took too long to arrive"})
@@ -221,6 +240,13 @@ func (p *Proxy) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) 
 		return body, true
 	}
 	return nil, false
+}
+
+// refuseUnread answers without reading the body, so the connection cannot be
+// used again.
+func refuseUnread(w http.ResponseWriter, e apiError) {
+	w.Header().Set("Connection", "close")
+	writeError(w, e)
 }
 
 // modelOf returns the body's "model". It matches the key exactly and rejects

@@ -73,6 +73,8 @@ type SchedulerConfig struct {
 type LimitsConfig struct {
 	MaxRequestSecs int `yaml:"maxRequestSecs"`
 	MaxBodyMiB     int `yaml:"maxBodyMiB"`
+	// MaxBufferedMiB bounds all request bodies held at once.
+	MaxBufferedMiB int `yaml:"maxBufferedMiB"`
 }
 
 // Seconds converts a ...Secs setting.
@@ -96,6 +98,7 @@ func defaultConfig() Config {
 		Limits: LimitsConfig{
 			MaxRequestSecs: 900,
 			MaxBodyMiB:     64,
+			MaxBufferedMiB: 512,
 		},
 	}
 }
@@ -211,6 +214,9 @@ func (c Config) validate() error {
 		name  string
 		value int
 	}{
+		// net/http takes a timeout of zero or less as none at all.
+		{"http.readTimeoutSecs", c.HTTP.ReadTimeoutSecs},
+		{"http.writeTimeoutSecs", c.HTTP.WriteTimeoutSecs},
 		{"scheduler.fairnessWaitSecs", c.Scheduler.FairnessWaitSecs},
 		{"scheduler.minTurnSecs", c.Scheduler.MinTurnSecs},
 		{"scheduler.loadTimeoutSecs", c.Scheduler.LoadTimeoutSecs},
@@ -218,12 +224,16 @@ func (c Config) validate() error {
 		{"scheduler.probeTimeoutSecs", c.Scheduler.ProbeTimeoutSecs},
 		{"limits.maxRequestSecs", c.Limits.MaxRequestSecs},
 		{"limits.maxBodyMiB", c.Limits.MaxBodyMiB},
+		{"limits.maxBufferedMiB", c.Limits.MaxBufferedMiB},
 	} {
 		// The upper bound keeps the conversion to a duration or to bytes from
 		// overflowing.
 		if v.value < 1 || v.value > 1_000_000 {
 			return fmt.Errorf("%s must be between 1 and 1000000", v.name)
 		}
+	}
+	if c.Limits.MaxBufferedMiB < c.Limits.MaxBodyMiB {
+		return errors.New("limits.maxBufferedMiB must be at least limits.maxBodyMiB")
 	}
 	return nil
 }

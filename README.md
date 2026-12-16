@@ -91,6 +91,12 @@ variable is not set and other mistakes stop the server at startup.
 | `scheduler.probeTimeoutSecs` | 10 | |
 | `limits.maxRequestSecs` | 900 | time on the GPU; queueing does not count |
 | `limits.maxBodyMiB` | 64 | |
+| `limits.maxBufferedMiB` | 512 | all request bodies being read, queued or running; at least `maxBodyMiB` |
+
+A request reserves the length it declares, or `maxBodyMiB` while its length is
+not known, and is refused at once if that does not fit. The limit counts body
+bytes; the process needs more than that, above all while a body is checked. It is
+shared by all apps.
 
 A request body has two minutes to arrive. On shutdown, queued requests fail at
 once and running ones get 10 seconds.
@@ -113,6 +119,7 @@ carries `Retry-After`.
 | 503 | `backend_unavailable` | LM Studio cannot be reached, for example because the machine is off |
 | 503 | `model_load_failed` | the model could not be loaded |
 | 503 | `model_lost` | the model was unloaded by someone else; try again |
+| 503 | `overloaded` | no room for the request body under `maxBufferedMiB` |
 | 503 | `shutting_down` | the proxy is stopping |
 | 504 | `max_request_time` | the request ran longer than `maxRequestSecs` |
 

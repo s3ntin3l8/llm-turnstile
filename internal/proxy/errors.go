@@ -21,8 +21,12 @@ var (
 	errLoadFailed   = apiError{http.StatusServiceUnavailable, "server_error", "model_load_failed", "the model could not be loaded"}
 	errModelLost    = apiError{http.StatusServiceUnavailable, "server_error", "model_lost", "the model was unloaded, try again"}
 	errShuttingDown = apiError{http.StatusServiceUnavailable, "server_error", "shutting_down", "the proxy is shutting down"}
-	errUpstream     = apiError{http.StatusBadGateway, "server_error", "upstream_error", "the request to the model server failed"}
-	errTooLong      = apiError{http.StatusGatewayTimeout, "server_error", "max_request_time", "the request ran too long"}
+	errOverloaded   = apiError{http.StatusServiceUnavailable, "server_error", "overloaded",
+		"too many requests are waiting, try again"}
+	errTooLarge = apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large",
+		"the request body is too large"}
+	errUpstream = apiError{http.StatusBadGateway, "server_error", "upstream_error", "the request to the model server failed"}
+	errTooLong  = apiError{http.StatusGatewayTimeout, "server_error", "max_request_time", "the request ran too long"}
 )
 
 // retryAfterSecs is sent with every 503. Loading a large model takes about this

@@ -95,6 +95,10 @@ this list as the codebase grows:
   handler gives the body its own read deadline, clears it, and sets a write deadline once it
   has a lease. Never arm a read deadline on a request without a body: `net/http` is then
   already reading the connection, and the deadline cancels the request.
+- **Room for a request body is reserved before it is read and given back when the handler
+  returns** (`limits.maxBufferedMiB`), panics included. Queued requests hold their bodies, so
+  without it the queue could use up the memory. A request that does not fit is refused at
+  once: waiting with a connection open would not free anything.
 - **Scheduler errors are tested before context errors**, since a load that timed out matches
   both.
 - **Errors sent to apps never carry the backend's text**, which names the upstream host. No log

@@ -88,7 +88,7 @@ func newRig(t *testing.T, changes ...setup) *rig {
 			{Name: "one", APIKey: keyOne, Priority: 1},
 			{Name: "two", APIKey: keyTwo, Priority: 2},
 		},
-		Limits: config.LimitsConfig{MaxBodyMiB: 1},
+		Limits: config.LimitsConfig{MaxBodyMiB: 1, MaxBufferedMiB: 64},
 	}
 	durations := timings{
 		read:  200 * time.Millisecond,
