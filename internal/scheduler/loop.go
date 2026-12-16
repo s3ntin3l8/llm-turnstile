@@ -24,8 +24,11 @@ type state struct {
 	// lost is set when a model is reported lost, so that a probe which was
 	// already under way does not count as confirmation.
 	lost bool
+	// embeddingTurn is set when a switch ends, however it ends: waiting
+	// embeddings run before the next one starts.
+	embeddingTurn bool
 
-	op       *operation // the backend operation under way, if any
+	op      *operation // the backend operation under way, if any
 	draining string     // the model waiting for requests to finish, if any
 	closing  bool
 }
@@ -116,9 +119,13 @@ func (s *Scheduler) shutdown() {
 // step grants what can be granted and starts at most one backend operation.
 func (s *Scheduler) step() {
 	s.draining = ""
-	if s.closing || s.op != nil || len(s.queue) == 0 {
+	if s.closing || s.op != nil {
 		// While an operation runs nothing is granted: a request competing with a
 		// load cancels it.
+		return
+	}
+	if len(s.queue) == 0 {
+		s.embeddingTurn = false // nobody is waiting for it
 		return
 	}
 	if !s.confirmed {
@@ -126,9 +133,15 @@ func (s *Scheduler) step() {
 		return
 	}
 
+	order := s.order()
+	isEmbedding := func(w *waiter) bool { return !s.isChat(w.req.Model) }
+	if s.embeddingTurn {
+		s.admit(order, isEmbedding)
+		s.embeddingTurn = false
+	}
+
 	// The next model to load is that of the first waiter, in serving order,
 	// whose model is not loaded.
-	order := s.order()
 	var next *waiter
 	if i := slices.IndexFunc(order, func(w *waiter) bool { return !s.loaded[w.req.Model] }); i >= 0 {
 		next = order[i]
@@ -145,7 +158,7 @@ func (s *Scheduler) step() {
 	// Embeddings carry on while chat requests drain. Once only they are in the
 	// way of an operation, they are held back too.
 	if next == nil || chatBusy {
-		s.admit(order, func(w *waiter) bool { return !s.isChat(w.req.Model) })
+		s.admit(order, isEmbedding)
 	}
 	if next == nil {
 		return
@@ -203,7 +216,8 @@ func (s *Scheduler) change(model string, unload []string) opResult {
 func (s *Scheduler) finish(r opResult) {
 	model := s.op.model
 	s.op = nil
-	forTarget := func(w *waiter) bool { return w.req.Model == model }
+	s.embeddingTurn = s.embeddingTurn || model != ""
+	forTarget :=func(w *waiter) bool { return w.req.Model == model }
 	switch {
 	case s.closing:
 	case r.changeErr != nil:
@@ -227,12 +241,9 @@ func (s *Scheduler) finish(r opResult) {
 		case !s.loaded[model]:
 			s.fail(fmt.Errorf("%w: %q is not loaded after loading it", ErrLoadFailed, model), forTarget)
 		default:
-			// The new model's waiters, and any waiting embeddings, go first.
-			// Otherwise an overdue waiter for another model would swap back
-			// before anything had run.
-			order := s.order()
-			s.admit(order, forTarget)
-			s.admit(order, func(w *waiter) bool { return !s.isChat(w.req.Model) })
+			// The new model's waiters go first. Otherwise an overdue waiter for
+			// another model would swap back before anything had run.
+			s.admit(s.order(), forTarget)
 		}
 	}
 }

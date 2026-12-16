@@ -47,7 +47,9 @@ type Config struct {
 	ProbeTimeout  time.Duration // default 10 seconds
 }
 
-// Errors returned by Acquire, possibly wrapping the backend's own error.
+// Errors returned by Acquire, possibly wrapping the backend's own error. A load
+// that times out matches both ErrLoadFailed and context.DeadlineExceeded, so
+// test for these before the context errors.
 var (
 	ErrUnknownModel       = errors.New("unknown model")
 	ErrBackendUnavailable = errors.New("model backend unavailable")

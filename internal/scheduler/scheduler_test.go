@@ -429,6 +429,19 @@ func TestWaitingEmbeddingsRunBeforeAnOverdueSwapBack(t *testing.T) {
 	})
 }
 
+// Retries of a model that fails to load must not keep embeddings waiting.
+func TestEmbeddingsRunBetweenFailingLoads(t *testing.T) {
+	run(t, func(h *harness) {
+		h.acquire("e").releaseAfter(load)
+		h.f.failOn("load b", "load c")
+		b, e, c := h.acquire("b"), h.acquire("e"), h.acquire("c")
+		h.wait(6 * time.Second) // only the load of b has ended
+		b.wantError(scheduler.ErrLoadFailed)
+		e.wantGranted()
+		c.wantWaiting()
+	})
+}
+
 // A request competing with a load cancels it, even one for a loaded model.
 func TestNothingIsGrantedDuringALoad(t *testing.T) {
 	run(t, func(h *harness) {

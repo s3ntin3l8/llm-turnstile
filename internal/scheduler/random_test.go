@@ -39,16 +39,16 @@ func TestRandom(t *testing.T) {
 }
 
 func random(t *testing.T, seed uint64) {
-	// The test is concurrent, so a seed fixes the choices but not every
-	// interleaving.
-	var mu sync.Mutex
-	rng := rand.New(rand.NewPCG(seed, 0))
-	n := func(limit int) int {
-		mu.Lock()
-		defer mu.Unlock()
-		return rng.IntN(limit)
+	// One source per goroutine that draws from it, and each request's choices
+	// drawn before it starts: a seed then fixes the whole script, though not
+	// every interleaving.
+	source := func(stream uint64) (n func(int) int, upTo func(time.Duration) time.Duration) {
+		rng := rand.New(rand.NewPCG(seed, stream))
+		return rng.IntN, func(d time.Duration) time.Duration { return time.Duration(rng.Int64N(int64(d))) }
 	}
-	upTo := func(d time.Duration) time.Duration { return time.Duration(n(int(d))) }
+	n, upTo := source(0)
+	outsideN, outsideUpTo := source(1)
+	backendN, _ := source(2)
 	models := []string{"a", "a", "a", "b", "b", "c", "e", "e", "f"}
 
 	cfg := config()
@@ -58,7 +58,7 @@ func random(t *testing.T, seed uint64) {
 	f.probeTime = upTo(time.Second)
 	failures := n(20) // percent of backend calls
 	f.fail = func(string) error {
-		if n(100) < failures {
+		if backendN(100) < failures {
 			return errors.New("injected")
 		}
 		return nil
@@ -76,10 +76,10 @@ func random(t *testing.T, seed uint64) {
 			select {
 			case <-stop:
 				return
-			case <-time.After(upTo(5 * time.Minute)):
+			case <-time.After(outsideUpTo(5 * time.Minute)):
 			}
-			model := models[n(len(models))]
-			if n(2) == 0 {
+			model := models[outsideN(len(models))]
+			if outsideN(2) == 0 {
 				f.add(model)
 			} else {
 				f.drop(model)
@@ -102,6 +102,8 @@ func random(t *testing.T, seed uint64) {
 			// A multiple of a second, to collide with grants now and then.
 			ctx, cancel = context.WithTimeout(t.Context(), upTo(3*time.Minute).Truncate(time.Second))
 		}
+		hold := upTo(time.Minute)
+		lose, releaseTwice := n(20) == 0, n(10) == 0
 		requests.Go(func() {
 			defer cancel()
 			lease, err := s.Acquire(ctx, req)
@@ -120,15 +122,15 @@ func random(t *testing.T, seed uint64) {
 			if !f.begin(model) {
 				outcome = scheduler.OutcomeModelLost
 			} else {
-				time.Sleep(upTo(time.Minute))
-				if n(20) == 0 {
+				time.Sleep(hold)
+				if lose {
 					f.drop(model)
 					outcome = scheduler.OutcomeModelLost
 				}
 				f.end(model)
 			}
 			lease.Release(outcome)
-			if n(10) == 0 {
+			if releaseTwice {
 				lease.Release(outcome)
 			}
 		})
