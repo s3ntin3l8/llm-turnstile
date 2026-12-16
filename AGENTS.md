@@ -33,6 +33,7 @@ tests, docs, issues and pull requests.
 | `cmd/server/health.go` | The `-healthcheck` self-probe used by the Dockerfile's `HEALTHCHECK` (normalizes a wildcard listen address like `0.0.0.0:8080` to a loopback URL before probing) |
 | `internal/config/` | YAML config loader with `${VAR}` environment expansion (no `:-default` support — see `config.example.yaml`'s comment) |
 | `internal/httpapi/` | `net/http` server setup: route mux, security headers, panic recovery, request logging, `/health` |
+| `internal/scheduler/` | Decides which request may use the model server, and is the only thing that loads or unloads models. One goroutine owns the state (`loop.go`); backend calls run in a helper goroutine. Talks to the server through the `Backend` interface; no `net/http`. Not wired into the server yet |
 | `config.example.yaml` | Reference config with `${VAR}` placeholders |
 | `.golangci.yml` | golangci-lint linters and formatters |
 | `Dockerfile` | Multi-stage build → distroless non-root runtime with `HEALTHCHECK`, version stamped via `-ldflags -X main.version=...` |
@@ -63,6 +64,21 @@ this list as the codebase grows:
 - **Unknown config keys are an error.** A typo must not silently fall back to a default.
 - **Services that stream long responses must override the default 15 s write timeout**, or the
   server cuts the response off.
+- **Only the scheduler loads or unloads, and a load or unload runs alone.** A request for a model
+  that is not loaded makes LM Studio swap at once, and a competing request cancels a load. So
+  nothing is granted unless the loaded state is confirmed, nothing is granted during a backend
+  load or unload, and neither starts while any lease is out (embedding model loads included).
+- **Every lease must be released.** One that is not blocks all further loads and unloads. The
+  scheduler has no run-time limit of its own: the proxy enforces it by cancelling the upstream
+  call and releasing.
+- **The scheduler loop never blocks on a backend call**, and backend calls use the scheduler's own
+  contexts, so no client can cancel a load.
+- **A finished load grants before anything else is decided.** Otherwise an overdue waiter for
+  another model swaps back before anything has run, and the two swap forever.
+- **A freshly loaded chat model gets a minimum turn** (`Config.MinTurn`). Until it ends, overdue
+  waiters do not stop its admissions, so an overdue request waits for the fairness time or the
+  rest of the turn, whichever is longer, plus the drain. The turn never keeps an idle model
+  loaded, and ends early if the model is lost or a chat switch fails.
 
 ## CI/CD — uses centralized reusable workflows
 
