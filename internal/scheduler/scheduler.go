@@ -40,8 +40,15 @@ type Config struct {
 	Embedding map[string]int
 
 	// FairnessWait is how long a request for a model that is not loaded waits
-	// before it overrides priorities and forces a swap. Default 2 minutes.
-	FairnessWait  time.Duration
+	// before it overrides priorities and forces a swap: admissions for the
+	// loaded chat model stop, and the swap follows once its requests have
+	// finished. Default 2 minutes.
+	FairnessWait time.Duration
+	// MinTurn is how long a chat model that was just loaded is served before an
+	// overdue request can stop its admissions, so that two busy sides do not
+	// swap after every few requests. It never keeps a model with nothing to do
+	// loaded. Default 30 seconds.
+	MinTurn       time.Duration
 	LoadTimeout   time.Duration // default 5 minutes
 	UnloadTimeout time.Duration // default 1 minute
 	ProbeTimeout  time.Duration // default 10 seconds
@@ -128,6 +135,7 @@ func New(cfg Config, backend Backend) (*Scheduler, error) {
 		fallback time.Duration
 	}{
 		{&cfg.FairnessWait, 2 * time.Minute},
+		{&cfg.MinTurn, 30 * time.Second},
 		{&cfg.LoadTimeout, 5 * time.Minute},
 		{&cfg.UnloadTimeout, time.Minute},
 		{&cfg.ProbeTimeout, 10 * time.Second},

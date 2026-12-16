@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -141,10 +143,10 @@ func TestOverdueWaitersOnBothSidesAllRun(t *testing.T) {
 		h.wait(overdue)
 		a1.release()
 		a2.release()
-		h.wait(load)
+		h.wait(time.Minute) // past the minimum turn of b
 		b1.wantGranted()
 		b1.release()
-		h.wait(load)
+		h.wait(time.Minute)
 		a3.wantGranted()
 		b2.wantWaiting()
 		a3.release()
@@ -165,6 +167,161 @@ func TestOverdueWaiterOfTheSameModelBeatsPriority(t *testing.T) {
 		low.wantGranted()
 		high.wantWaiting()
 	})
+}
+
+// turns has a fairness wait much shorter than the minimum turn.
+func turns() scheduler.Config {
+	cfg := config()
+	cfg.FairnessWait, cfg.MinTurn = 10*time.Second, 5*time.Minute
+	return cfg
+}
+
+func TestMinimumTurnSharesSwapsBetweenBusyModels(t *testing.T) {
+	run(t, func(h *harness) {
+		const each = 40
+		var requests sync.WaitGroup
+		for range each {
+			for _, model := range []string{"b", "c"} {
+				requests.Go(func() {
+					lease, err := h.s.Acquire(h.t.Context(), scheduler.Request{Model: model})
+					if err != nil {
+						h.t.Error(err)
+						return
+					}
+					h.f.begin(model)
+					time.Sleep(10 * time.Second)
+					h.f.end(model)
+					lease.Release(scheduler.OutcomeDone)
+				})
+			}
+		}
+		requests.Wait()
+		// Without the turn this takes about one load per request once both
+		// sides are overdue.
+		if loads := strings.Count(h.f.history(), "load ") - strings.Count(h.f.history(), "unload "); loads > each {
+			t.Errorf("%d loads for %d requests", loads, 2*each)
+		}
+	})
+}
+
+func TestOverdueWaiterDrainsWhenTheTurnEnds(t *testing.T) {
+	cfg := turns()
+	cfg.MinTurn = time.Minute
+	runWith(t, cfg, func(h *harness) {
+		a1 := h.acquire("a")
+		h.wait(load)
+		b := h.acquire("b")
+		h.wait(30 * time.Second)
+
+		// b is overdue, but a has its turn.
+		a2 := h.acquire("a")
+		a2.wantGranted()
+		a2.release()
+		if snap := h.s.Snapshot(); snap.State != scheduler.StateReady {
+			t.Fatalf("state %q during the turn, want ready", snap.State)
+		}
+
+		h.wait(30 * time.Second) // the turn ends; nothing else happens
+		if snap := h.s.Snapshot(); snap.State != scheduler.StateDraining || snap.Target != "b" {
+			t.Fatalf("state %q target %q, want draining b", snap.State, snap.Target)
+		}
+		a3 := h.acquire("a")
+		a3.wantWaiting()
+		a1.release()
+		h.wait(load)
+		b.wantGranted()
+	})
+}
+
+func TestTurnDoesNotKeepAnIdleModelLoaded(t *testing.T) {
+	runWith(t, turns(), func(h *harness) {
+		a := h.acquire("a")
+		h.wait(load)
+		b := h.acquire("b")
+		h.wait(load)
+		a.release()
+		h.wait(load)
+		b.wantGranted()
+	})
+}
+
+// wantNoTurn checks that an overdue waiter for b stops admissions for a.
+func (h *harness) wantNoTurn() {
+	h.t.Helper()
+	b := h.acquire("b")
+	h.wait(load)
+	b.wantWaiting()
+	h.acquire("a").wantWaiting()
+}
+
+func TestLostModelEndsItsTurn(t *testing.T) {
+	runWith(t, turns(), func(h *harness) {
+		a1, _ := h.acquire("a"), h.acquire("a")
+		h.wait(load)
+		// The backend still lists a afterwards: someone loaded it again.
+		a1.releaseWith(scheduler.OutcomeModelLost)
+		h.wantNoTurn()
+	})
+}
+
+func TestProbeWithoutTheModelEndsItsTurn(t *testing.T) {
+	runWith(t, turns(), func(h *harness) {
+		h.acquire("e").releaseAfter(load)
+		h.acquire("a").releaseAfter(load)
+		h.f.drop("a")
+		h.acquire("e").releaseAfter(load) // the probe after idle finds a gone
+		h.f.add("a")
+		h.acquire("a")
+		h.wait(load)
+		h.wantNoTurn()
+	})
+}
+
+func TestFailedSwitchEndsTheTurn(t *testing.T) {
+	runWith(t, turns(), func(h *harness) {
+		h.acquire("a").releaseAfter(load)
+		h.f.failOn("unload a")
+		b := h.acquire("b")
+		h.wait(load)
+		b.wantError(scheduler.ErrLoadFailed)
+		h.acquire("a")
+		h.wait(load)
+		h.wantNoTurn()
+	})
+}
+
+// The minimum turn normally covers this too, but a tiny one must not let two
+// overdue sides swap forever without serving anyone. It uses real time: inside a
+// bubble no time passes between a load and the next decision.
+func TestEveryLoadServesHoweverShortTheTurn(t *testing.T) {
+	cfg := config()
+	cfg.FairnessWait, cfg.MinTurn = time.Nanosecond, time.Nanosecond
+	f := newFake(t, cfg)
+	f.loadTime, f.probeTime = 0, 0
+	s, err := scheduler.New(cfg, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	var requests sync.WaitGroup
+	for range 20 {
+		for _, model := range []string{"b", "c"} {
+			requests.Go(func() {
+				lease, err := s.Acquire(ctx, scheduler.Request{Model: model})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				f.begin(model)
+				f.end(model)
+				lease.Release(scheduler.OutcomeDone)
+			})
+		}
+	}
+	requests.Wait()
 }
 
 func TestCancelledWhileQueued(t *testing.T) {
@@ -570,6 +727,7 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		"zero limit":     {Chat: map[string]int{"a": 0}},
 		"both kinds":     {Chat: map[string]int{"a": 1}, Embedding: map[string]int{"a": 1}},
 		"negative value": {FairnessWait: -1},
+		"negative turn":  {MinTurn: -1},
 	} {
 		if s, err := scheduler.New(cfg, nil); err == nil {
 			s.Close()

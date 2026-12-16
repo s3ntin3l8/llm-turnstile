@@ -216,8 +216,13 @@ type harness struct {
 // if goroutines are left behind after Close.
 func run(t *testing.T, test func(h *harness)) {
 	t.Helper()
+	runWith(t, config(), test)
+}
+
+func runWith(t *testing.T, cfg scheduler.Config, test func(h *harness)) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		f := newFake(t, config())
+		f := newFake(t, cfg)
 		s, err := scheduler.New(f.cfg, f)
 		if err != nil {
 			t.Fatal(err)

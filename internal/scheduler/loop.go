@@ -24,9 +24,13 @@ type state struct {
 	// lost is set when a model is reported lost, so that a probe which was
 	// already under way does not count as confirmation.
 	lost bool
-	// embeddingTurn is set when a switch ends, however it ends: waiting
+	// embeddingsDue is set when a switch ends, however it ends: waiting
 	// embeddings run before the next one starts.
-	embeddingTurn bool
+	embeddingsDue bool
+	// turnModel is the chat model the last switch loaded, which keeps being
+	// admitted until turnEnd. Empty once that model was lost or a switch failed.
+	turnModel string
+	turnEnd   time.Time
 
 	op       *operation // the backend operation under way, if any
 	draining string     // the model waiting for requests to finish, if any
@@ -62,7 +66,7 @@ func (s *Scheduler) loop() {
 	// On closing, stay until the helper goroutine has reported back.
 	for !s.closing || s.op != nil {
 		var wake <-chan time.Time
-		if d, ok := s.untilOverdue(); ok {
+		if d, ok := s.untilForced(); ok {
 			wake = time.After(d)
 		}
 		select {
@@ -106,6 +110,9 @@ func (s *Scheduler) release(l *Lease, outcome Outcome) {
 	delete(s.running, l)
 	if outcome == OutcomeModelLost {
 		delete(s.loaded, l.req.Model)
+		if l.req.Model == s.turnModel {
+			s.turnModel = ""
+		}
 		s.confirmed, s.lost = false, true
 	}
 }
@@ -125,7 +132,7 @@ func (s *Scheduler) step() {
 		return
 	}
 	if len(s.queue) == 0 {
-		s.embeddingTurn = false // nobody is waiting for it
+		s.embeddingsDue = false // nobody is waiting for it
 		return
 	}
 	if !s.confirmed {
@@ -135,9 +142,9 @@ func (s *Scheduler) step() {
 
 	order := s.order()
 	isEmbedding := func(w *waiter) bool { return !s.isChat(w.req.Model) }
-	if s.embeddingTurn {
+	if s.embeddingsDue {
 		s.admit(order, isEmbedding)
-		s.embeddingTurn = false
+		s.embeddingsDue = false
 	}
 
 	// The next model to load is that of the first waiter, in serving order,
@@ -146,8 +153,9 @@ func (s *Scheduler) step() {
 	if i := slices.IndexFunc(order, func(w *waiter) bool { return !s.loaded[w.req.Model] }); i >= 0 {
 		next = order[i]
 	}
-	// An overdue one stops admissions for the loaded chat model.
-	forced := next != nil && s.overdue(next)
+	// An overdue one stops admissions for the loaded chat model, once that model
+	// has had its minimum turn.
+	forced := next != nil && s.overdue(next) && !s.inTurn()
 	if !forced {
 		s.admit(order, func(w *waiter) bool { return s.isChat(w.req.Model) })
 	}
@@ -216,8 +224,12 @@ func (s *Scheduler) change(model string, unload []string) opResult {
 func (s *Scheduler) finish(r opResult) {
 	model := s.op.model
 	s.op = nil
-	s.embeddingTurn = s.embeddingTurn || model != ""
+	s.embeddingsDue = s.embeddingsDue || model != ""
 	forTarget := func(w *waiter) bool { return w.req.Model == model }
+	// A failed chat switch may have left any chat model loaded, or none.
+	if (r.changeErr != nil || r.probeErr != nil) && s.isChat(model) {
+		s.turnModel = ""
+	}
 	switch {
 	case s.closing:
 	case r.changeErr != nil:
@@ -235,14 +247,20 @@ func (s *Scheduler) finish(r opResult) {
 				s.loaded[m] = true
 			}
 		}
+		if !s.loaded[s.turnModel] {
+			s.turnModel = ""
+		}
 		s.confirmed = !s.lost
 		switch {
 		case model == "":
 		case !s.loaded[model]:
 			s.fail(fmt.Errorf("%w: %q is not loaded after loading it", ErrLoadFailed, model), forTarget)
 		default:
-			// The new model's waiters go first. Otherwise an overdue waiter for
-			// another model would swap back before anything had run.
+			if s.isChat(model) {
+				s.turnModel, s.turnEnd = model, time.Now().Add(s.cfg.MinTurn)
+			}
+			// The new model's waiters go first, however short the turn. Otherwise an
+			// overdue waiter for another model could swap back before anything ran.
 			s.admit(s.order(), forTarget)
 		}
 	}
@@ -270,11 +288,24 @@ func (s *Scheduler) overdue(w *waiter) bool {
 	return time.Since(w.since) >= s.cfg.FairnessWait
 }
 
-// untilOverdue is the time until the next waiter for an unloaded model becomes
-// overdue.
-func (s *Scheduler) untilOverdue() (time.Duration, bool) {
+// inTurn reports whether the model the last switch loaded is still within its
+// minimum turn.
+func (s *Scheduler) inTurn() bool {
+	return s.turnModel != "" && time.Now().Before(s.turnEnd)
+}
+
+// untilForced is the time until a waiter for an unloaded model starts to stop
+// admissions: when it is overdue and the current turn is over.
+func (s *Scheduler) untilForced() (time.Duration, bool) {
 	for _, w := range s.queue {
-		if d := s.cfg.FairnessWait - time.Since(w.since); d > 0 && !s.loaded[w.req.Model] {
+		if s.loaded[w.req.Model] {
+			continue
+		}
+		d := s.cfg.FairnessWait - time.Since(w.since)
+		if s.inTurn() {
+			d = max(d, time.Until(s.turnEnd))
+		}
+		if d > 0 {
 			return d, true // the queue is in arrival order
 		}
 	}

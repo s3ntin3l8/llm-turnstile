@@ -75,6 +75,10 @@ this list as the codebase grows:
   contexts, so no client can cancel a load.
 - **A finished load grants before anything else is decided.** Otherwise an overdue waiter for
   another model swaps back before anything has run, and the two swap forever.
+- **A freshly loaded chat model gets a minimum turn** (`Config.MinTurn`). Until it ends, overdue
+  waiters do not stop its admissions, so an overdue request waits for the fairness time or the
+  rest of the turn, whichever is longer, plus the drain. The turn never keeps an idle model
+  loaded, and ends early if the model is lost or a chat switch fails.
 
 ## CI/CD — uses centralized reusable workflows
 

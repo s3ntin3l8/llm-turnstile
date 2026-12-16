@@ -53,6 +53,7 @@ func random(t *testing.T, seed uint64) {
 
 	cfg := config()
 	cfg.LoadTimeout = 20 * time.Second
+	cfg.MinTurn = 1 + upTo(3*time.Minute) // shorter or longer than the fairness wait
 	f := newFake(t, cfg)
 	f.loadTime = upTo(10 * time.Second)
 	f.probeTime = upTo(time.Second)
