@@ -645,6 +645,19 @@ func TestAuthentication(t *testing.T) {
 	}
 }
 
+// A key of the longest length fills its buffer, so only the length tells it
+// from the same key with more behind it.
+func TestLongestKey(t *testing.T) {
+	long := strings.Repeat("k", config.MaxKeyLen)
+	r := newRig(t, func(c *config.Config, _ *timings) { c.Apps[0].APIKey = long })
+	if resp := r.send(http.MethodGet, "/v1/models", long, nil).wait(); resp.status != 200 {
+		t.Errorf("got %d %v, want 200", resp.status, resp.err)
+	}
+	if resp := r.send(http.MethodGet, "/v1/models", long+"k", nil).wait(); resp.status != 401 {
+		t.Errorf("one byte more: got %d %v, want 401", resp.status, resp.err)
+	}
+}
+
 func TestNotFound(t *testing.T) {
 	r := newRig(t)
 	for _, target := range []string{

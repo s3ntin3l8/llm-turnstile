@@ -83,7 +83,7 @@ variable is not set and other mistakes stop the server at startup.
 | `upstream.url` | required | LM Studio, without `/v1` |
 | `upstream.apiKey` | none | |
 | `models` | required | `name` (LM Studio's model key), `type` (`chat` or `embedding`), `parallel` |
-| `apps` | required | `name`, `apiKey`, `priority` (higher is served first) |
+| `apps` | required | `name`, `apiKey` (up to 512 bytes, no spaces), `priority` (higher is served first) |
 | `scheduler.fairnessWaitSecs` | 120 | |
 | `scheduler.minTurnSecs` | 30 | |
 | `scheduler.loadTimeoutSecs` | 300 | |
