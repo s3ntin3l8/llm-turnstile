@@ -198,7 +198,9 @@ func TestMinimumTurnSharesSwapsBetweenBusyModels(t *testing.T) {
 		requests.Wait()
 		// Without the turn this takes about one load per request once both
 		// sides are overdue.
-		if loads := strings.Count(h.f.history(), "load ") - strings.Count(h.f.history(), "unload "); loads > each {
+		loads := strings.Count(", "+h.f.history(), ", load ")
+		h.t.Logf("%d loads for %d requests", loads, 2*each)
+		if loads > each {
 			t.Errorf("%d loads for %d requests", loads, 2*each)
 		}
 	})
