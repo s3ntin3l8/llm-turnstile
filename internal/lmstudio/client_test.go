@@ -107,6 +107,45 @@ func TestUnloadFails(t *testing.T) {
 	}
 }
 
+// Without the list nothing is changed: a load could make a second instance.
+func TestChangesNeedTheList(t *testing.T) {
+	var calls []string
+	c := client(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method)
+		http.Error(w, "starting up", http.StatusServiceUnavailable)
+	}), "")
+	if err := c.Load(t.Context(), "m"); err == nil {
+		t.Error("Load = nil, want an error")
+	}
+	if err := c.Unload(t.Context(), "m"); err == nil {
+		t.Error("Unload = nil, want an error")
+	}
+	if want := []string{http.MethodGet, http.MethodGet}; !slices.Equal(calls, want) {
+		t.Errorf("calls = %q", calls)
+	}
+}
+
+// An unload that fails stays failed when the list cannot say otherwise.
+func TestUnloadFailsAndSoDoesTheList(t *testing.T) {
+	s := &server{instances: []string{"m"}}
+	down := false
+	s.fail = func(w http.ResponseWriter, _ string) bool {
+		down = true
+		http.Error(w, "busy", http.StatusConflict)
+		return true
+	}
+	c := client(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down {
+			http.Error(w, "gone", http.StatusServiceUnavailable)
+			return
+		}
+		s.ServeHTTP(w, r)
+	}), "")
+	if err := c.Unload(t.Context(), "m"); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Errorf("Unload = %v, want the unload's own error", err)
+	}
+}
+
 func TestBadAnswers(t *testing.T) {
 	cases := map[string]struct {
 		handler http.HandlerFunc

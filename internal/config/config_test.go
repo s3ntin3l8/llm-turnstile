@@ -167,6 +167,7 @@ func TestLoadRejectsBadSections(t *testing.T) {
 		"app key empty":    {app("name: a, apiKey: \"${EMPTY_KEY}\""), "apiKey is required"},
 		"app key unset":    {app("name: a, apiKey: \"${NOT_SET_KEY}\""), "apiKey contains an environment variable"},
 		"app key partly":   {app("name: a, apiKey: \"sk-${NOT_SET_KEY}\""), "apiKey contains an environment variable"},
+		"app key too long": {app("name: a, apiKey: " + secret + strings.Repeat("x", MaxKeyLen)), "longer than"},
 		"app key spaces":   {app("name: a, apiKey: \"" + secret + " x\""), "must not contain spaces"},
 		"app name twice":   {upstream + models + "apps: [{name: a, apiKey: x}, {name: a, apiKey: y}]", "used twice"},
 		"app key twice":    {upstream + models + "apps: [{name: a, apiKey: " + secret + "}, {name: b, apiKey: " + secret + "}]", "the same apiKey"},

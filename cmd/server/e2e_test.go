@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -423,10 +424,13 @@ func TestUpstreamAnswers(t *testing.T) {
 		"unloaded-object": {status: 503, code: "model_lost"},
 		"load-failed":     {status: 503, code: "model_lost"},
 		"bad-request":     {status: 400, body: `{"error":"context length exceeded"}`},
-		"not-found":       {status: 404, body: `{"error":"nothing here"}`},
-		"server-error":    {status: 500, body: `{"error":"boom"}`},
-		"close":           {status: 502, code: "upstream_error"},
-		"redirect":        {status: 502, code: "upstream_error"},
+		// An answer that is not understood is passed on; half of one is not.
+		"odd-bad-request":     {status: 400, body: `{"error":7}`},
+		"cut-off-bad-request": {status: 502, code: "upstream_error"},
+		"not-found":           {status: 404, body: `{"error":"nothing here"}`},
+		"server-error":        {status: 500, body: `{"error":"boom"}`},
+		"close":               {status: 502, code: "upstream_error"},
+		"redirect":            {status: 502, code: "upstream_error"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -517,12 +521,10 @@ func TestMaxRequestTime(t *testing.T) {
 		first := r.ask(keyOne, chatA, "hang")
 		r.running(1)
 		// Queued for longer than the limit, which counts from the grant.
-		second := r.ask(keyTwo, chatB, "hold")
+		second := r.ask(keyTwo, chatB, "")
 		if resp := first.wait(); resp.status != 504 || resp.code() != "max_request_time" {
 			t.Errorf("got %d %q %v, want 504", resp.status, resp.body, resp.err)
 		}
-		r.running(1)
-		r.lm.open()
 		second.ok()
 	})
 	t.Run("while streaming", func(t *testing.T) {
@@ -627,6 +629,8 @@ func TestAuthentication(t *testing.T) {
 		"basic":        "Basic " + keyOne,
 		"prefix":       "Bearer " + keyOne[:len(keyOne)-1],
 		"upstream key": "Bearer " + upstreamKey,
+		"longer":       "Bearer " + keyOne + "x",
+		"huge":         "Bearer " + keyOne + strings.Repeat("x", config.MaxKeyLen),
 	} {
 		for _, target := range []string{"POST /v1/chat/completions", "POST /v1/embeddings", "GET /v1/models"} {
 			method, p, _ := strings.Cut(target, " ")
@@ -691,6 +695,14 @@ func TestListModels(t *testing.T) {
 	if resp.status != 503 || time.Since(start) > 3*time.Second {
 		t.Errorf("hanging model server: got %d after %s, want a quick 503", resp.status, time.Since(start))
 	}
+	// An app that stops waiting is not an error of the model server.
+	gone := r.send(http.MethodGet, "/v1/models", keyOne, nil)
+	probes, _, _ := r.lm.counts()
+	r.until("the list call", func() bool { n, _, _ := r.lm.counts(); return n > probes })
+	gone.cancel()
+	r.until("its log line", func() bool {
+		return slices.ContainsFunc(r.logs.records("request"), func(rec map[string]any) bool { return rec["aborted"] == true })
+	})
 	r.lm.set(func() { r.lm.hangList = false })
 	r.lm.open()
 	held.ok()

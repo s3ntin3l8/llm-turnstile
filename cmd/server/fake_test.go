@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -40,9 +39,9 @@ type fakeLM struct {
 
 	mu       sync.Mutex
 	loaded   map[string]bool
-	inFlight map[*http.Request]string // to the model
-	changing bool                     // a load or unload is under way
-	history  []string                 // loads and unloads
+	inFlight map[*http.Request]running
+	changing bool     // a load or unload is under way
+	history  []string // loads and unloads
 	probes   int
 	started  int // model requests
 	last     *http.Request
@@ -51,12 +50,18 @@ type fakeLM struct {
 	hangList bool
 }
 
+// running is a model request being answered.
+type running struct {
+	model    string
+	mayLeave bool // the test cancels it
+}
+
 func newFakeLM(t *testing.T) *fakeLM {
 	f := &fakeLM{
 		t:        t,
 		gate:     make(chan struct{}),
 		loaded:   map[string]bool{},
-		inFlight: map[*http.Request]string{},
+		inFlight: map[*http.Request]running{},
 	}
 	f.start("127.0.0.1:0")
 	t.Cleanup(f.stop)
@@ -173,13 +178,13 @@ func (f *fakeLM) list(w http.ResponseWriter, r *http.Request) {
 // a moment to notice, so it is given that.
 func (f *fakeLM) idle(what string) {
 	f.mu.Lock()
-	running := maps.Clone(f.inFlight)
+	current := maps.Clone(f.inFlight)
 	f.mu.Unlock()
-	for r, model := range running {
+	for r, request := range current {
 		select {
 		case <-r.Context().Done():
 		case <-time.After(time.Second):
-			f.t.Errorf("%s while a request runs on %s", what, model)
+			f.t.Errorf("%s while a request runs on %s", what, request.model)
 		}
 	}
 }
@@ -259,19 +264,18 @@ func (f *fakeLM) generate(w http.ResponseWriter, r *http.Request, body []byte) {
 		http.Error(w, `{"error":"Model unloaded."}`, http.StatusBadRequest)
 		return
 	}
-	running := slices.Collect(maps.Values(f.inFlight))
-	if n := len(slices.DeleteFunc(running, func(m string) bool { return m != req.Model })); n >= parallel[req.Model] {
-		// An abandoned request may not have ended yet.
-		for other, m := range f.inFlight {
-			if m == req.Model && other.Context().Err() != nil {
-				n--
-			}
-		}
-		if n >= parallel[req.Model] {
-			f.t.Errorf("more than %d requests at once on %s", parallel[req.Model], req.Model)
+	// A request the app abandons stays here until the fake notices, which may be
+	// after the proxy has rightly given its place to the next one.
+	n := 0
+	for _, other := range f.inFlight {
+		if other == (running{model: req.Model}) {
+			n++
 		}
 	}
-	f.inFlight[r] = req.Model
+	if n >= parallel[req.Model] {
+		f.t.Errorf("more than %d requests at once on %s", parallel[req.Model], req.Model)
+	}
+	f.inFlight[r] = running{model: req.Model, mayLeave: req.Test == "leave"}
 	gate := f.gate
 	f.mu.Unlock()
 	defer func() {
@@ -325,6 +329,15 @@ func (f *fakeLM) generate(w http.ResponseWriter, r *http.Request, body []byte) {
 	case "bad-request":
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, `{"error":"context length exceeded"}`)
+	case "odd-bad-request":
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":7}`)
+	case "cut-off-bad-request":
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":`)
+		_ = rc.Flush()
+		panic(http.ErrAbortHandler)
 	case "not-found":
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"error":"nothing here"}`)

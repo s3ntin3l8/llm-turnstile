@@ -52,6 +52,9 @@ type Model struct {
 	Parallel int    `yaml:"parallel"`
 }
 
+// MaxKeyLen is the longest API key accepted.
+const MaxKeyLen = 512
+
 // App is a client of the proxy.
 type App struct {
 	Name     string `yaml:"name"`
@@ -197,6 +200,9 @@ func (c Config) validate() error {
 		}
 		if other, ok := keys[a.APIKey]; ok {
 			return fmt.Errorf("apps %q and %q have the same apiKey", other, a.Name)
+		}
+		if len(a.APIKey) > MaxKeyLen {
+			return fmt.Errorf("app %q: apiKey is longer than %d bytes", a.Name, MaxKeyLen)
 		}
 		keys[a.APIKey] = a.Name // pragma: allowlist secret
 	}

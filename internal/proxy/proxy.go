@@ -6,7 +6,6 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -56,9 +55,11 @@ type Proxy struct {
 	apps      []app
 }
 
+// app holds its key in a buffer of fixed size, so that comparing takes the same
+// time whatever the lengths are.
 type app struct {
 	config.App
-	hash [sha256.Size]byte
+	key [config.MaxKeyLen]byte
 }
 
 // New returns a proxy. Requests are forwarded only with a lease from s.
@@ -68,7 +69,9 @@ func New(opts Options, s *scheduler.Scheduler, lister ModelLister) *Proxy {
 		p.types[m.Name] = m.Type
 	}
 	for _, a := range opts.Apps {
-		p.apps = append(p.apps, app{App: a, hash: sha256.Sum256([]byte(a.APIKey))})
+		known := app{App: a}
+		copy(known.key[:], a.APIKey)
+		p.apps = append(p.apps, known)
 	}
 	return p
 }
@@ -102,11 +105,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // whichever key matches, or none.
 func (p *Proxy) authenticate(r *http.Request) (config.App, bool) {
 	scheme, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	hash := sha256.Sum256([]byte(strings.TrimSpace(key)))
+	key = strings.TrimSpace(key)
+	var sent [config.MaxKeyLen]byte
+	copy(sent[:], key)
 	var found config.App
 	ok := false
 	for _, a := range p.apps {
-		if subtle.ConstantTimeCompare(hash[:], a.hash[:]) == 1 {
+		// The lengths are compared too: the buffers of a key and of the same
+		// key with zero bytes or with more than fits are alike.
+		if subtle.ConstantTimeCompare(sent[:], a.key[:])&subtle.ConstantTimeEq(int32(len(key)), int32(len(a.APIKey))) == 1 {
 			found, ok = a.App, true
 		}
 	}
