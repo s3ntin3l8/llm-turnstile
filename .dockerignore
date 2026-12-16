@@ -1,0 +1,19 @@
+# Keep go.mod, go.sum and .release-please-manifest.json: the Dockerfile needs them.
+.git
+.github
+.claude
+.bin
+.wt
+.mullion-worktrees
+*.md
+
+config.yaml
+.env
+
+dist
+out
+tmp
+coverage.txt
+junit.xml
+*.out
+*.test

@@ -1,0 +1,47 @@
+name: CI/CD
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test-go:
+    permissions:
+      contents: read
+    uses: s3ntin3l8/.github/.github/workflows/ci-go.yml@main
+    with:
+      coverage-fail-under: "0"
+    secrets: inherit
+
+  golangci-lint:
+    name: golangci-lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          # Keep in step with the Makefile, .pre-commit-config.yaml and
+          # .claude/hooks/session-start.sh.
+          version: v2.14.0
+
+  build-docker:
+    needs: [test-go, golangci-lint]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: s3ntin3l8/.github/.github/workflows/docker-publish.yml@main
+    with:
+      image-name: "s3ntin3l8/${{ github.event.repository.name }}"
+      push-edge: ${{ github.event_name == 'push' }}
+    secrets: inherit

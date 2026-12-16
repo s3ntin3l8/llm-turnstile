@@ -1,0 +1,78 @@
+# Blueprint: Standard Go Pre-commit Config
+repos:
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: ['--baseline', '.secrets.baseline']
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: mixed-line-ending
+        args: [--fix=lf]
+
+  - repo: local
+    hooks:
+      - id: gofmt
+        name: gofmt
+        # `gofmt -l` only LISTS unformatted files and exits 0 regardless --
+        # it never actually fails the hook. `test -z` on its output is what
+        # makes drift block a commit.
+        entry: bash -c 'test -z "$(gofmt -l $(git ls-files "*.go"))"'
+        language: system
+        types: [go]
+        pass_filenames: false
+
+      - id: go-vet
+        name: go vet
+        entry: go vet ./...
+        language: system
+        types: [go]
+        pass_filenames: false
+
+      - id: go-mod-tidy
+        name: go mod tidy (check)
+        # `-diff` reports without mutating go.mod/go.sum -- plain `go mod
+        # tidy` rewrites the working tree as a side effect of *checking*.
+        entry: bash -c 'go mod tidy -diff && git diff --exit-code go.mod go.sum'
+        language: system
+        types: [go]
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: go-test
+        name: go test
+        entry: go test -race ./...
+        language: system
+        types: [go]
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: govulncheck
+        name: govulncheck
+        # Install to a repo-local GOBIN rather than `which govulncheck ||
+        # echo skipping` -- the old form silently no-ops (exit 0) on any
+        # machine that has never had it installed, which is every fresh
+        # clone. GOTOOLCHAIN: `@latest` otherwise builds with govulncheck's
+        # own go.mod toolchain, which cannot type-check a newer module.
+        entry: bash -c 'GOTOOLCHAIN="$(go env GOVERSION)+auto" GOBIN="$(git rev-parse --show-toplevel)/.bin" go install golang.org/x/vuln/cmd/govulncheck@latest && "$(git rev-parse --show-toplevel)/.bin/govulncheck" ./...'
+        language: system
+        types: [go]
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: golangci-lint
+        name: golangci-lint
+        # Built from source with at least the module's Go version, so it can
+        # type-check this module. Pre-push only: the first build is slow.
+        entry: bash -c 'GOTOOLCHAIN="$(go env GOVERSION)+auto" GOBIN="$(git rev-parse --show-toplevel)/.bin" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 && "$(git rev-parse --show-toplevel)/.bin/golangci-lint" run'
+        language: system
+        types: [go]
+        pass_filenames: false
+        stages: [pre-push]
