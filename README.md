@@ -94,9 +94,10 @@ When a slot of the loaded model is free, it goes to:
 So an app that is alone can use every slot. Two busy apps share four slots two
 and two.
 
-Nobody waits forever. A request that has waited `fairnessWaitSecs` goes first if
+No app waits forever. A request that has waited `fairnessWaitSecs` goes first if
 its app had nothing running on that model for that long. A long backlog does not
-count as a reason to go first.
+count as a reason to go first. An app's own `low` request can still wait for as
+long as the app keeps the model busy with higher ones.
 
 Swapping the model:
 
