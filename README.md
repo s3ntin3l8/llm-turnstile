@@ -1,8 +1,31 @@
-# Go HTTP Template
+# llm-turnstile
 
-A minimal Go backend template using `net/http` (stdlib), structured config, and
-full CI/CD via reusable workflows from
-[`s3ntin3l8/.github`](https://github.com/s3ntin3l8/.github).
+A small proxy that sits in front of [LM Studio](https://lmstudio.ai) and lets
+several apps share one GPU that holds one large model at a time.
+
+**Status: early development.** The proxy and its scheduler are not implemented
+yet; the server only answers `/health`.
+
+## Why
+
+When a request asks for a model that is not loaded, LM Studio swaps models right
+away, without waiting for requests that are still running. Those fail with
+`400 {"error":"Model unloaded."}`. Two apps that use different models can keep
+breaking each other's requests this way.
+
+## Planned behaviour
+
+- Requests for the loaded model run in parallel, up to a limit.
+- A request for another model waits until the running ones are done. Only then is
+  the model swapped, with explicit unload and load calls.
+- A waiting model gets its turn after a configurable time, so a busy app cannot
+  starve the others.
+- Embedding requests run alongside the loaded model.
+- Each app has its own API key and priority.
+- A status page shows the loaded model, the queue and what is running.
+
+Out of scope for now: several GPU machines, hosted models, a database and an
+admin UI.
 
 ## Quick Start
 
