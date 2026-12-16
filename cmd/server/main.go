@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/s3ntin3l8/go-http-template/internal/config"
-	"github.com/s3ntin3l8/go-http-template/internal/httpapi"
+	"github.com/s3ntin3l8/llm-turnstile/internal/config"
+	"github.com/s3ntin3l8/llm-turnstile/internal/httpapi"
 )
 
 // version is stamped at build time via -ldflags "-X main.version=...";
@@ -80,7 +80,7 @@ func run(ctx context.Context, args []string) error {
 	slog.Info("shutting down")
 
 	// Shut the HTTP server down first, then close any other resources
-	// (a DB pool, a worker pool, etc., if this template grows one) -- in
+	// (a DB pool, a worker pool, etc., if this service grows one) -- in
 	// that order, so nothing still accepting requests outlives what it
 	// depends on. ctx (the signal context) is already Done here, which is
 	// what such background work should watch to know it's time to stop.

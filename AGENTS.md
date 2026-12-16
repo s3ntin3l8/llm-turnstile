@@ -1,18 +1,13 @@
-# AGENTS.md — Go HTTP Template
+# AGENTS.md — llm-turnstile
 
-A Go net/http backend starter wired to the centralized CI/CD in
-[`s3ntin3l8/.github`](https://github.com/s3ntin3l8/.github). If you are an AI agent
-or developer working in a repo created from this template, read this first.
+A queueing proxy in front of LM Studio, so that several apps can share one GPU
+without model swaps killing each other's requests. Go standard library first,
+single instance, state in memory. See `README.md` for the planned behaviour. CI/CD
+comes from the centralized workflows in
+[`s3ntin3l8/.github`](https://github.com/s3ntin3l8/.github).
 
-## First steps after creating a repo from this template
-
-1. Rename the placeholders: `module` in `go.mod`, the `# Project Name` title in
-   `README.md`, the `module` path across `.go` files, and
-   `formatters.settings.goimports.local-prefixes` in `.golangci.yml`.
-2. `make install-hooks` — installs pre-commit and pre-push hooks.
-3. `make build` — verify everything compiles.
-4. Decide your CI coverage floor: `ci-cd.yml` ships `coverage-fail-under: '0'`
-   (a starter floor) — **ratchet it up** as you add real code.
+The repo is public: keep real hostnames, LAN addresses and API keys out of code,
+tests, docs, issues and pull requests.
 
 ## Commands (Makefile)
 
@@ -50,7 +45,7 @@ or developer working in a repo created from this template, read this first.
 ## Key invariants
 
 Rules a change to this repo should not silently break, with the reasoning behind each — add to
-this list as the codebase grows past "starter template." It's intentionally short today:
+this list as the codebase grows:
 
 - **`config.example.yaml`'s values must be literal, not `${VAR:-default}`.** `expandEnv`
   (`internal/config/config.go`) captures everything between `${` and `}` as one literal
@@ -115,7 +110,7 @@ older Go than the module's.
 ## Documentation map
 
 - `CLAUDE.md` — only imports this file, so Claude Code reads it.
-- `README.md` — setup and usage instructions for whatever you build from this template.
+- `README.md` — what the proxy does, setup and usage.
 - `AGENTS.md` (this file) — the live contract for how the repo is wired: layout, invariants,
   CI/CD conventions. Keep it in sync with the code, not with what the code used to do.
 

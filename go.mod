@@ -1,4 +1,4 @@
-module github.com/s3ntin3l8/go-http-template
+module github.com/s3ntin3l8/llm-turnstile
 
 go 1.27.5
 

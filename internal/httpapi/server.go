@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/s3ntin3l8/go-http-template/internal/config"
+	"github.com/s3ntin3l8/llm-turnstile/internal/config"
 )
 
 var ErrServerClosed = http.ErrServerClosed
