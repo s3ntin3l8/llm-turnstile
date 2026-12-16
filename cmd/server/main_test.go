@@ -12,6 +12,13 @@ import (
 	"time"
 )
 
+// minimalConfig has the sections without defaults.
+const minimalConfig = `
+upstream: {url: "http://lmstudio.example:1234"}
+models: [{name: vendor/chat, type: chat, parallel: 1}]
+apps: [{name: one, apiKey: placeholder-one}]
+`
+
 // testArgs returns run arguments for a config file with the given content, and
 // restores the default logger that run replaces.
 func testArgs(t *testing.T, content string, extra ...string) []string {
@@ -55,7 +62,7 @@ func TestRunErrors(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 
-			err := run(ctx, testArgs(t, tc.config, tc.extra...))
+			err := run(ctx, testArgs(t, tc.config+minimalConfig, tc.extra...))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("run error = %v, want it to contain %q", err, tc.want)
 			}
@@ -71,7 +78,7 @@ func TestRunShutsDownCleanly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	args := testArgs(t, "logLevel: ERROR\n", "-addr", addr)
+	args := testArgs(t, "logLevel: ERROR\n"+minimalConfig, "-addr", addr)
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, args) }()
 

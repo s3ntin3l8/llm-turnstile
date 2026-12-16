@@ -2,7 +2,7 @@
 
 A queueing proxy in front of LM Studio, so that several apps can share one GPU
 without model swaps killing each other's requests. Go standard library first,
-single instance, state in memory. See `README.md` for the planned behaviour. CI/CD
+single instance, state in memory. See `README.md` for what it does. CI/CD
 comes from the centralized workflows in
 [`s3ntin3l8/.github`](https://github.com/s3ntin3l8/.github).
 
@@ -29,11 +29,15 @@ tests, docs, issues and pull requests.
 
 | Path | Responsibility |
 |---|---|
-| `cmd/server/main.go` | Entrypoint: flag parsing, config loading, `signal.NotifyContext`-driven graceful shutdown |
+| `cmd/server/main.go` | Entrypoint: flag parsing, config loading, `signal.NotifyContext` |
+| `cmd/server/serve.go` | Wires client, scheduler, proxy and HTTP server, and owns the shutdown order |
 | `cmd/server/health.go` | The `-healthcheck` self-probe used by the Dockerfile's `HEALTHCHECK` (normalizes a wildcard listen address like `0.0.0.0:8080` to a loopback URL before probing) |
-| `internal/config/` | YAML config loader with `${VAR}` environment expansion (no `:-default` support — see `config.example.yaml`'s comment) |
-| `internal/httpapi/` | `net/http` server setup: route mux, security headers, panic recovery, request logging, `/health` |
-| `internal/scheduler/` | Decides which request may use the model server, and is the only thing that loads or unloads models. One goroutine owns the state (`loop.go`); backend calls run in a helper goroutine. Talks to the server through the `Backend` interface; no `net/http`. Not wired into the server yet |
+| `cmd/server/*_test.go` | End-to-end tests through the real wiring. `fake_test.go` is a stand-in LM Studio that fails the test when it is used badly |
+| `internal/config/` | YAML config loader and validation, with `${VAR}` environment expansion (no `:-default` support — see `config.example.yaml`'s comment) |
+| `internal/httpapi/` | `net/http` server setup: route mux, security headers, panic recovery, request logging (`AddLogAttrs`), `/health` |
+| `internal/proxy/` | The `/v1` API: API keys, model check, lease, `httputil.ReverseProxy`, OpenAI-style errors |
+| `internal/lmstudio/` | LM Studio's management API; the scheduler's `Backend` |
+| `internal/scheduler/` | Decides which request may use the model server, and is the only thing that loads or unloads models. One goroutine owns the state (`loop.go`); backend calls run in a helper goroutine. Talks to the server through the `Backend` interface; no `net/http` |
 | `config.example.yaml` | Reference config with `${VAR}` placeholders |
 | `.golangci.yml` | golangci-lint linters and formatters |
 | `Dockerfile` | Multi-stage build → distroless non-root runtime with `HEALTHCHECK`, version stamped via `-ldflags -X main.version=...` |
@@ -79,6 +83,26 @@ this list as the codebase grows:
   waiters do not stop its admissions, so an overdue request waits for the fairness time or the
   rest of the turn, whichever is longer, plus the drain. The turn never keeps an idle model
   loaded, and ends early if the model is lost or a chat switch fails.
+- **Every model request holds a lease while it is upstream**, and releases it only when that
+  exchange has ended. Nothing else is forwarded to a model: the proxy serves a fixed list of
+  endpoints and never LM Studio's `/api/...`.
+- **The proxy and LM Studio must read the same `model` from a body.** The key is matched
+  exactly and a duplicate is rejected, because `encoding/json` would match `Model` to a struct
+  field. The body is forwarded byte for byte.
+- **Only listed request headers go upstream** (`rewrite` in `internal/proxy/forward.go`), so
+  an app's key, cookies and address cannot.
+- **The server's read and write timeouts must not reach queued or running requests.** The
+  handler gives the body its own read deadline, clears it, and sets a write deadline once it
+  has a lease. Never arm a read deadline on a request without a body: `net/http` is then
+  already reading the connection, and the deadline cancels the request.
+- **Scheduler errors are tested before context errors**, since a load that timed out matches
+  both.
+- **Errors sent to apps never carry the backend's text**, which names the upstream host. No log
+  line or config error may contain a key, a prompt or a response.
+- **The scheduler closes as soon as shutdown begins** (`RegisterOnShutdown`), or queued
+  requests would wait out the shutdown timeout.
+- **LM Studio is never asked to load a model that has an instance**, which could create a
+  second one.
 
 ## CI/CD — uses centralized reusable workflows
 

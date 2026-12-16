@@ -4,19 +4,21 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
 
+// The sections without defaults.
+const (
+	upstream = "upstream: {url: \"http://lmstudio.example:1234\"}\n"
+	models   = "models: [{name: vendor/chat, type: chat, parallel: 2}]\n"
+	apps     = "apps: [{name: one, apiKey: placeholder-one, priority: 1}]\n"
+	minimal  = upstream + models + apps
+)
+
 func TestLoadDefaults(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.yaml")
-
-	if err := os.WriteFile(path, []byte(""), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := Load(path)
+	cfg, err := Load(writeConfig(t, minimal))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,6 +31,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.HTTP.ReadTimeoutSecs != 15 {
 		t.Errorf("expected default 15, got %d", cfg.HTTP.ReadTimeoutSecs)
+	}
+	if cfg.Scheduler != defaultConfig().Scheduler || cfg.Limits != defaultConfig().Limits {
+		t.Errorf("scheduler and limits = %+v %+v, want defaults", cfg.Scheduler, cfg.Limits)
 	}
 }
 
@@ -43,7 +48,7 @@ http:
   readTimeoutSecs: 30
   writeTimeoutSecs: 30
 `
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(content+minimal), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -113,19 +118,76 @@ func TestLoadRejectsBadConfig(t *testing.T) {
 	}
 }
 
+// A comment-only file keeps the defaults, which are not enough to run.
 func TestLoadCommentOnlyFile(t *testing.T) {
 	cfg, err := Load(writeConfig(t, "# nothing set\n"))
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || !strings.Contains(err.Error(), "upstream.url is required") {
+		t.Fatalf("Load error = %v, want the upstream to be required", err)
 	}
-	if cfg != defaultConfig() {
+	if !reflect.DeepEqual(cfg, defaultConfig()) {
 		t.Errorf("Load = %+v, want defaults", cfg)
 	}
 }
 
 func TestLoadExample(t *testing.T) {
-	if _, err := Load("../../config.example.yaml"); err != nil {
+	t.Setenv("PAPERLESS_AI_API_KEY", "placeholder-one")
+	t.Setenv("CHAT_UI_API_KEY", "placeholder-two")
+	cfg, err := Load("../../config.example.yaml")
+	if err != nil {
 		t.Fatal(err)
+	}
+	// The example's literal values are meant to show the defaults.
+	if cfg.Scheduler != defaultConfig().Scheduler || cfg.Limits != defaultConfig().Limits || cfg.HTTP != defaultConfig().HTTP {
+		t.Errorf("example differs from the defaults: %+v %+v %+v", cfg.HTTP, cfg.Scheduler, cfg.Limits)
+	}
+}
+
+func TestLoadRejectsBadSections(t *testing.T) {
+	const secret = "sk-very-secret-value" // pragma: allowlist secret
+	t.Setenv("EMPTY_KEY", "")
+	app := func(fields string) string { return upstream + models + "apps: [{" + fields + "}]\n" }
+	model := func(fields string) string { return upstream + apps + "models: [{" + fields + "}]\n" }
+	server := func(fields string) string { return models + apps + "upstream: {" + fields + "}\n" }
+	cases := map[string]struct{ content, want string }{
+		"no listen address": {minimal + `listenAddr: ""`, "listenAddr must not be empty"},
+		"no upstream":       {models + apps, "upstream.url is required"},
+		"no scheme":         {server("url: \"lmstudio.example:1234\""), "upstream.url must be"},
+		"url with password": {server("url: \"http://u:" + secret + "@lmstudio.example\""), "upstream.url must be"},
+		"url unset":         {server("url: \"${NOT_SET_URL}\""), "upstream.url contains"},
+		"upstream key unset": {server("url: \"http://lmstudio.example\", apiKey: \"${NOT_SET_KEY}\""),
+			"upstream: apiKey contains"},
+		"no models":        {upstream + apps, "models: at least one"},
+		"model no name":    {model("type: chat, parallel: 1"), "name is required"},
+		"model bad type":   {model("name: m, type: llm, parallel: 1"), "type must be chat or embedding"},
+		"model no limit":   {model("name: m, type: chat"), "parallel must be at least 1"},
+		"model twice":      {upstream + apps + "models: [{name: m, type: chat, parallel: 1}, {name: m, type: embedding, parallel: 1}]", "configured twice"},
+		"no apps":          {upstream + models, "apps: at least one"},
+		"app no name":      {app("apiKey: " + secret), "name is required"},
+		"app no key":       {app("name: a"), "apiKey is required"},
+		"app key empty":    {app("name: a, apiKey: \"${EMPTY_KEY}\""), "apiKey is required"},
+		"app key unset":    {app("name: a, apiKey: \"${NOT_SET_KEY}\""), "apiKey contains an environment variable"},
+		"app key partly":   {app("name: a, apiKey: \"sk-${NOT_SET_KEY}\""), "apiKey contains an environment variable"},
+		"app key spaces":   {app("name: a, apiKey: \"" + secret + " x\""), "must not contain spaces"},
+		"app name twice":   {upstream + models + "apps: [{name: a, apiKey: x}, {name: a, apiKey: y}]", "used twice"},
+		"app key twice":    {upstream + models + "apps: [{name: a, apiKey: " + secret + "}, {name: b, apiKey: " + secret + "}]", "the same apiKey"},
+		"key as priority":  {app("name: a, apiKey: x, priority: " + secret), "parse config"},
+		"key as app":       {upstream + models + "apps: [" + secret + "]", "parse config"},
+		"zero wait":        {minimal + "scheduler: {fairnessWaitSecs: 0}", "scheduler.fairnessWaitSecs"},
+		"negative request": {minimal + "limits: {maxRequestSecs: -1}", "limits.maxRequestSecs"},
+		"huge body":        {minimal + "limits: {maxBodyMiB: 100000000}", "limits.maxBodyMiB"},
+		"unknown setting":  {minimal + "limits: {maxBodyMB: 1}", "maxBodyMB"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, tc.content))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load error = %v, want it to contain %q", err, tc.want)
+			}
+			// Not even the start of a key.
+			if strings.Contains(err.Error(), secret[:6]) {
+				t.Errorf("error shows the key: %v", err)
+			}
+		})
 	}
 }
 
