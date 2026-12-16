@@ -66,14 +66,14 @@ func run(ctx context.Context, args []string) error {
 
 	slog.Info("starting server", "version", version, "addr", cfg.ListenAddr)
 
-	service, err := newService(cfg, timingsFrom(cfg))
+	svc, err := newService(cfg, timingsFrom(cfg))
 	if err != nil {
 		return err
 	}
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
-		service.scheduler.Close()
+		svc.scheduler.Close()
 		return fmt.Errorf("serve: %w", err)
 	}
-	return service.serve(ctx, listener)
+	return svc.serve(ctx, listener)
 }

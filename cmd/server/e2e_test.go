@@ -537,7 +537,8 @@ func TestMaxRequestTime(t *testing.T) {
 
 // Waiting and running are not bounded by the server's read and write timeouts.
 func TestLongerThanTheServerTimeouts(t *testing.T) {
-	r := newRig(t)
+	// Shorter than the waits, so that a read deadline left behind would show.
+	r := newRig(t, func(_ *config.Config, d *timings) { d.body = 300 * time.Millisecond })
 	long := func() { time.Sleep(600 * time.Millisecond) } // three times either timeout
 
 	running := r.ask(keyOne, chatA, "hold")
@@ -554,16 +555,6 @@ func TestLongerThanTheServerTimeouts(t *testing.T) {
 		t.Errorf("got %d %q %v", resp.status, resp.body, resp.err)
 	}
 
-	// A body that takes longer than the read timeout to arrive.
-	reader, writer := io.Pipe()
-	go func() {
-		_, _ = writer.Write([]byte(`{"model":`))
-		long()
-		_, _ = writer.Write([]byte(`"vendor/chat-a"}`))
-		_ = writer.Close()
-	}()
-	r.send(http.MethodPost, "/v1/chat/completions", keyOne, reader).ok()
-
 	// An error after a long wait still gets through.
 	first := r.ask(keyOne, chatA, "hold")
 	r.running(1)
@@ -576,6 +567,19 @@ func TestLongerThanTheServerTimeouts(t *testing.T) {
 	if resp := failing.wait(); resp.status != 503 || resp.code() != "model_load_failed" || resp.header.Get("Retry-After") == "" {
 		t.Errorf("got %d %q %v, want a failed load", resp.status, resp.body, resp.err)
 	}
+}
+
+// The body has its own deadline in place of the server's read timeout.
+func TestSlowBody(t *testing.T) {
+	r := newRig(t)
+	reader, writer := io.Pipe()
+	go func() {
+		_, _ = writer.Write([]byte(`{"model":`))
+		time.Sleep(600 * time.Millisecond) // three times the read timeout
+		_, _ = writer.Write([]byte(`"vendor/chat-a"}`))
+		_ = writer.Close()
+	}()
+	r.send(http.MethodPost, "/v1/chat/completions", keyOne, reader).ok()
 }
 
 func TestModelServerOffAndOnAgain(t *testing.T) {
