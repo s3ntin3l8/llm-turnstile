@@ -6,14 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net/http"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/s3ntin3l8/llm-turnstile/internal/config"
-	"github.com/s3ntin3l8/llm-turnstile/internal/httpapi"
 )
 
 // version is stamped at build time via -ldflags "-X main.version=...";
@@ -67,34 +66,14 @@ func run(ctx context.Context, args []string) error {
 
 	slog.Info("starting server", "version", version, "addr", cfg.ListenAddr)
 
-	srv := httpapi.New(cfg)
-
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- srv.ListenAndServe() }()
-
-	select {
-	case err := <-serveErr:
-		return fmt.Errorf("serve: %w", err)
-	case <-ctx.Done():
+	svc, err := newService(cfg, timingsFrom(cfg))
+	if err != nil {
+		return err
 	}
-	slog.Info("shutting down")
-
-	// Shut the HTTP server down first, then close any other resources
-	// (a DB pool, a worker pool, etc., if this service grows one) -- in
-	// that order, so nothing still accepting requests outlives what it
-	// depends on. ctx (the signal context) is already Done here, which is
-	// what such background work should watch to know it's time to stop.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
-	}
-	// ListenAndServe may have failed just as ctx was done.
-	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
+	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		svc.scheduler.Close()
 		return fmt.Errorf("serve: %w", err)
 	}
-
-	slog.Info("server stopped")
-	return nil
+	return svc.serve(ctx, listener)
 }

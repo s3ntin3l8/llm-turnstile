@@ -3,8 +3,8 @@
 A small proxy that sits in front of [LM Studio](https://lmstudio.ai) and lets
 several apps share one GPU that holds one large model at a time.
 
-**Status: early development.** The proxy and its scheduler are not implemented
-yet; the server only answers `/health`.
+**Status: early development.** The proxy and its scheduler work and are tested
+against a stand-in for LM Studio. There is no status page yet.
 
 ## Why
 
@@ -13,44 +13,132 @@ away, without waiting for requests that are still running. Those fail with
 `400 {"error":"Model unloaded."}`. Two apps that use different models can keep
 breaking each other's requests this way.
 
-## Planned behaviour
+## How it works
 
-- Requests for the loaded model run in parallel, up to a limit.
+Apps talk to the proxy instead of LM Studio. Every model request waits until its
+model is loaded and has room, and only the proxy loads and unloads models.
+
+- Requests for the loaded model run in parallel, up to the model's limit.
 - A request for another model waits until the running ones are done. Only then is
   the model swapped, with explicit unload and load calls.
-- A waiting model gets its turn after a configurable time, so a busy app cannot
-  starve the others.
+- A waiting model gets its turn after `fairnessWaitSecs`, so a busy app cannot
+  starve the others. A freshly loaded model is served for at least `minTurnSecs`.
 - Embedding requests run alongside the loaded model.
 - Each app has its own API key and priority.
-- A status page shows the loaded model, the queue and what is running.
 
 Out of scope for now: several GPU machines, hosted models, a database and an
 admin UI.
 
 ## Quick Start
 
-### 1. Installation
-
 ```sh
-make install-hooks   # set up pre-commit + pre-push hooks
-```
-
-### 2. Development
-
-```sh
-make build           # compile all packages
-make test            # run tests with race detection
-```
-
-### 3. Run the server
-
-```sh
-cp config.example.yaml config.yaml
+cp config.example.yaml config.yaml   # then set the upstream URL, models and apps
+export PAPERLESS_AI_API_KEY="$(openssl rand -hex 32)"
+export CHAT_UI_API_KEY="$(openssl rand -hex 32)"
 go run ./cmd/server -config ./config.yaml
 ```
 
-The server listens on the address from `config.yaml` (default `:8080`) and
-exposes a `/health` endpoint.
+The server listens on the address from `config.yaml` (default `:8080`). With
+Docker, mount the file at `/config/config.yaml` and pass the variables it names.
+The proxy speaks plain HTTP: put a TLS-terminating proxy in front of it if the
+keys cross a network you do not trust.
+
+## Switching an app over
+
+Change two settings in the app, nothing else:
+
+| Setting | From | To |
+|---|---|---|
+| Base URL | `http://lmstudio.example:1234/v1` | `http://turnstile.example:8080/v1` |
+| API key | anything | the app's key from `config.yaml` |
+
+The model names stay the same. Every app has to go through the proxy: one that
+still talks to LM Studio directly can unload a model under a running request.
+
+A request may now wait in the queue before anything comes back, at times for
+minutes. Give the app a client timeout that allows for that.
+
+| Endpoint | |
+|---|---|
+| `POST /v1/chat/completions` | for models of type `chat`, streaming included |
+| `POST /v1/embeddings` | for models of type `embedding` |
+| `GET /v1/models` | the configured models that LM Studio offers; does not queue |
+| `GET /health` | no key; says only that the proxy runs, not that LM Studio does |
+
+Everything else is `404`, LM Studio's `/api/...` management endpoints included.
+The proxy sends no CORS headers, so it cannot be called from a web page on
+another origin.
+
+## Configuration
+
+See [`config.example.yaml`](config.example.yaml). `${VAR}` is replaced by the
+environment variable; there is no default syntax. Unknown keys, a key whose
+variable is not set and other mistakes stop the server at startup.
+
+| Setting | Default | |
+|---|---|---|
+| `listenAddr` | `:8080` | |
+| `logLevel` | `info` | `debug`, `info`, `warn`, `error` |
+| `http.readTimeoutSecs`, `http.writeTimeoutSecs` | 15 | do not limit queued or running model requests |
+| `upstream.url` | required | LM Studio, without `/v1` |
+| `upstream.apiKey` | none | |
+| `models` | required | `name` (LM Studio's model key), `type` (`chat` or `embedding`), `parallel` |
+| `apps` | required | `name`, `apiKey` (up to 512 bytes, no spaces), `priority` (higher is served first) |
+| `scheduler.fairnessWaitSecs` | 120 | |
+| `scheduler.minTurnSecs` | 30 | |
+| `scheduler.loadTimeoutSecs` | 300 | |
+| `scheduler.unloadTimeoutSecs` | 60 | |
+| `scheduler.probeTimeoutSecs` | 10 | |
+| `limits.maxRequestSecs` | 900 | time on the GPU; queueing does not count |
+| `limits.maxBodyMiB` | 64 | |
+| `limits.maxBufferedMiB` | 512 | all request bodies being read, queued or running; at least `maxBodyMiB` |
+
+A request reserves the length it declares, or `maxBodyMiB` while its length is
+not known, and is refused at once if that does not fit. The limit counts body
+bytes; the process needs more than that, above all while a body is checked. It is
+shared by all apps.
+
+A request body has two minutes to arrive. On shutdown, queued requests fail at
+once and running ones get 10 seconds.
+
+## Errors
+
+Errors have OpenAI's format, `{"error":{"message","type","code"}}`. Every `503`
+carries `Retry-After`.
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `invalid_request` | the body is not a JSON object with one `model` string |
+| 400 | `invalid_model_type` | a chat model on the embeddings endpoint, or the reverse |
+| 401 | `invalid_api_key` | missing or wrong key |
+| 404 | `model_not_found` | the model is not configured |
+| 404 | `not_found` | unknown endpoint |
+| 408 | `request_timeout` | the body took too long to arrive |
+| 413 | `request_too_large` | the body is over `maxBodyMiB` |
+| 502 | `upstream_error` | the connection to LM Studio failed |
+| 503 | `backend_unavailable` | LM Studio cannot be reached, for example because the machine is off |
+| 503 | `model_load_failed` | the model could not be loaded |
+| 503 | `model_lost` | the model was unloaded by someone else; try again |
+| 503 | `overloaded` | no room for the request body under `maxBufferedMiB` |
+| 503 | `shutting_down` | the proxy is stopping |
+| 504 | `max_request_time` | the request ran longer than `maxRequestSecs` |
+
+Other answers from LM Studio, its own `4xx` and `5xx` included, are passed on
+unchanged. A response that fails after it has started breaks off the connection,
+so that it cannot be taken for a complete one.
+
+The log has one line per request with app, model, path, status, queue time, run
+time and response bytes, and one per model load and unload. Prompts, responses,
+keys and query strings are not logged. A request the app gave up on has status 0
+and `aborted`.
+
+## Development
+
+```sh
+make install-hooks   # set up pre-commit + pre-push hooks
+make build           # compile all packages
+make test            # run tests with race detection
+```
 
 ## Commands
 

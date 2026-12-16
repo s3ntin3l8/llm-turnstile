@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
+	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -15,15 +18,67 @@ import (
 var envVarRe = regexp.MustCompile(`\$\{([^}]+)\}`)
 
 type Config struct {
-	ListenAddr string     `yaml:"listenAddr"`
-	LogLevel   string     `yaml:"logLevel"`
-	HTTP       HTTPConfig `yaml:"http"`
+	ListenAddr string          `yaml:"listenAddr"`
+	LogLevel   string          `yaml:"logLevel"`
+	HTTP       HTTPConfig      `yaml:"http"`
+	Upstream   UpstreamConfig  `yaml:"upstream"`
+	Models     []Model         `yaml:"models"`
+	Apps       []App           `yaml:"apps"`
+	Scheduler  SchedulerConfig `yaml:"scheduler"`
+	Limits     LimitsConfig    `yaml:"limits"`
 }
 
 type HTTPConfig struct {
 	ReadTimeoutSecs  int `yaml:"readTimeoutSecs"`
 	WriteTimeoutSecs int `yaml:"writeTimeoutSecs"`
 }
+
+// UpstreamConfig is the LM Studio server.
+type UpstreamConfig struct {
+	URL    string `yaml:"url"`
+	APIKey string `yaml:"apiKey"` // optional
+}
+
+// The model types.
+const (
+	TypeChat      = "chat"
+	TypeEmbedding = "embedding"
+)
+
+// Model is a model that apps may ask for.
+type Model struct {
+	Name     string `yaml:"name"` // the model's key in LM Studio
+	Type     string `yaml:"type"`
+	Parallel int    `yaml:"parallel"`
+}
+
+// MaxKeyLen is the longest API key accepted.
+const MaxKeyLen = 512
+
+// App is a client of the proxy.
+type App struct {
+	Name     string `yaml:"name"`
+	APIKey   string `yaml:"apiKey"`
+	Priority int    `yaml:"priority"` // higher is served first
+}
+
+type SchedulerConfig struct {
+	FairnessWaitSecs  int `yaml:"fairnessWaitSecs"`
+	MinTurnSecs       int `yaml:"minTurnSecs"`
+	LoadTimeoutSecs   int `yaml:"loadTimeoutSecs"`
+	UnloadTimeoutSecs int `yaml:"unloadTimeoutSecs"`
+	ProbeTimeoutSecs  int `yaml:"probeTimeoutSecs"`
+}
+
+type LimitsConfig struct {
+	MaxRequestSecs int `yaml:"maxRequestSecs"`
+	MaxBodyMiB     int `yaml:"maxBodyMiB"`
+	// MaxBufferedMiB bounds all request bodies held at once.
+	MaxBufferedMiB int `yaml:"maxBufferedMiB"`
+}
+
+// Seconds converts a ...Secs setting.
+func Seconds(n int) time.Duration { return time.Duration(n) * time.Second }
 
 func defaultConfig() Config {
 	return Config{
@@ -32,6 +87,18 @@ func defaultConfig() Config {
 		HTTP: HTTPConfig{
 			ReadTimeoutSecs:  15,
 			WriteTimeoutSecs: 15,
+		},
+		Scheduler: SchedulerConfig{
+			FairnessWaitSecs:  120,
+			MinTurnSecs:       30,
+			LoadTimeoutSecs:   300,
+			UnloadTimeoutSecs: 60,
+			ProbeTimeoutSecs:  10,
+		},
+		Limits: LimitsConfig{
+			MaxRequestSecs: 900,
+			MaxBodyMiB:     64,
+			MaxBufferedMiB: 512,
 		},
 	}
 }
@@ -65,15 +132,145 @@ func Load(path string) (Config, error) {
 	dec.KnownFields(true)
 	// io.EOF means there is no document at all: keep the defaults.
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
-		return cfg, fmt.Errorf("parse config: %w", err)
+		return cfg, fmt.Errorf("parse config: %w", redact(err))
 	}
 
-	if _, err := cfg.SlogLevel(); err != nil {
+	if err := cfg.validate(); err != nil {
 		return cfg, err
 	}
 
 	return cfg, nil
 }
+
+// quotedValueRe matches the value that yaml.v3 quotes in a type error. It may
+// be an API key that ended up in the wrong place.
+var quotedValueRe = regexp.MustCompile("(?s)`.*`")
+
+func redact(err error) error {
+	return errors.New(quotedValueRe.ReplaceAllString(err.Error(), "(value)"))
+}
+
+// validate checks what would otherwise fail later or, worse, work by accident.
+// No message may contain a key.
+func (c Config) validate() error {
+	if _, err := c.SlogLevel(); err != nil {
+		return err
+	}
+	if c.ListenAddr == "" {
+		return errors.New("listenAddr must not be empty")
+	}
+	if err := c.Upstream.validate(); err != nil {
+		return err
+	}
+
+	if len(c.Models) == 0 {
+		return errors.New("models: at least one is required")
+	}
+	models := map[string]bool{}
+	for i, m := range c.Models {
+		switch {
+		case m.Name == "":
+			return fmt.Errorf("models[%d]: name is required", i)
+		case unexpanded(m.Name):
+			return fmt.Errorf("models[%d]: name contains an environment variable that is not set", i)
+		case models[m.Name]:
+			return fmt.Errorf("models[%d]: %q is configured twice", i, m.Name)
+		case m.Type != TypeChat && m.Type != TypeEmbedding:
+			return fmt.Errorf("model %q: type must be %s or %s", m.Name, TypeChat, TypeEmbedding)
+		case m.Parallel < 1:
+			return fmt.Errorf("model %q: parallel must be at least 1", m.Name)
+		}
+		models[m.Name] = true
+	}
+
+	if len(c.Apps) == 0 {
+		return errors.New("apps: at least one is required")
+	}
+	names, keys := map[string]bool{}, map[string]string{}
+	for i, a := range c.Apps {
+		switch {
+		case a.Name == "":
+			return fmt.Errorf("apps[%d]: name is required", i)
+		case names[a.Name]:
+			return fmt.Errorf("apps[%d]: name %q is used twice", i, a.Name)
+		}
+		names[a.Name] = true
+		if a.APIKey == "" {
+			return fmt.Errorf("app %q: apiKey is required", a.Name)
+		}
+		if err := checkKey(a.APIKey); err != nil {
+			return fmt.Errorf("app %q: %w", a.Name, err)
+		}
+		if other, ok := keys[a.APIKey]; ok {
+			return fmt.Errorf("apps %q and %q have the same apiKey", other, a.Name)
+		}
+		if len(a.APIKey) > MaxKeyLen {
+			return fmt.Errorf("app %q: apiKey is longer than %d bytes", a.Name, MaxKeyLen)
+		}
+		keys[a.APIKey] = a.Name // pragma: allowlist secret
+	}
+
+	for _, v := range []struct {
+		name  string
+		value int
+	}{
+		// net/http takes a timeout of zero or less as none at all.
+		{"http.readTimeoutSecs", c.HTTP.ReadTimeoutSecs},
+		{"http.writeTimeoutSecs", c.HTTP.WriteTimeoutSecs},
+		{"scheduler.fairnessWaitSecs", c.Scheduler.FairnessWaitSecs},
+		{"scheduler.minTurnSecs", c.Scheduler.MinTurnSecs},
+		{"scheduler.loadTimeoutSecs", c.Scheduler.LoadTimeoutSecs},
+		{"scheduler.unloadTimeoutSecs", c.Scheduler.UnloadTimeoutSecs},
+		{"scheduler.probeTimeoutSecs", c.Scheduler.ProbeTimeoutSecs},
+		{"limits.maxRequestSecs", c.Limits.MaxRequestSecs},
+		{"limits.maxBodyMiB", c.Limits.MaxBodyMiB},
+		{"limits.maxBufferedMiB", c.Limits.MaxBufferedMiB},
+	} {
+		// The upper bound keeps the conversion to a duration or to bytes from
+		// overflowing.
+		if v.value < 1 || v.value > 1_000_000 {
+			return fmt.Errorf("%s must be between 1 and 1000000", v.name)
+		}
+	}
+	if c.Limits.MaxBufferedMiB < c.Limits.MaxBodyMiB {
+		return errors.New("limits.maxBufferedMiB must be at least limits.maxBodyMiB")
+	}
+	return nil
+}
+
+func (u UpstreamConfig) validate() error {
+	if u.URL == "" {
+		return errors.New("upstream.url is required")
+	}
+	if unexpanded(u.URL) {
+		return errors.New("upstream.url contains an environment variable that is not set")
+	}
+	// The URL is not echoed: it could carry a password.
+	parsed, err := url.Parse(u.URL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("upstream.url must be an http or https URL without user, query or fragment")
+	}
+	if err := checkKey(u.APIKey); err != nil {
+		return fmt.Errorf("upstream: %w", err)
+	}
+	return nil
+}
+
+// checkKey rejects keys that could not be sent in a header, and unexpanded
+// variables: the literal text "${NAME}" must not become a valid key.
+func checkKey(key string) error {
+	if unexpanded(key) {
+		return errors.New("apiKey contains an environment variable that is not set")
+	}
+	if strings.IndexFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return errors.New("apiKey must not contain spaces or control characters")
+	}
+	return nil
+}
+
+// unexpanded reports whether expandEnv left a variable in s.
+func unexpanded(s string) bool { return strings.Contains(s, "${") }
 
 func expandEnv(s string) string {
 	return envVarRe.ReplaceAllStringFunc(s, func(match string) string {

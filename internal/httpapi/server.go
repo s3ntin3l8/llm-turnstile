@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -12,9 +13,11 @@ import (
 
 var ErrServerClosed = http.ErrServerClosed
 
-func New(cfg config.Config) *http.Server {
+// New returns the server. /health is answered here and everything else by api.
+func New(cfg config.Config, api http.Handler) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", healthHandler)
+	mux.Handle("/", api)
 
 	return &http.Server{
 		Addr:    cfg.ListenAddr,
@@ -64,6 +67,16 @@ func logPath(r *http.Request) string {
 	return strings.ReplaceAll(p, "\r", "")
 }
 
+type logAttrsKey struct{}
+
+// AddLogAttrs adds attributes to the request's log line. It must be called from
+// the handler's goroutine; without the logging middleware it does nothing.
+func AddLogAttrs(ctx context.Context, attrs ...slog.Attr) {
+	if extra, ok := ctx.Value(logAttrsKey{}).(*[]slog.Attr); ok {
+		*extra = append(*extra, attrs...)
+	}
+}
+
 func recoveryMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rw := wrapResponseWriter(w)
@@ -106,6 +119,8 @@ func loggingMiddleware(next http.Handler) http.Handler {
 		start := time.Now()
 		rw := wrapResponseWriter(w)
 		completed := false
+		var extra []slog.Attr
+		r = r.WithContext(context.WithValue(r.Context(), logAttrsKey{}, &extra))
 		// Deferred, without recover, so that a panic is logged and carries on.
 		defer func() {
 			status := rw.status
@@ -134,7 +149,7 @@ func loggingMiddleware(next http.Handler) http.Handler {
 			if rw.hijacked {
 				attrs = append(attrs, slog.Bool("hijacked", true))
 			}
-			slog.LogAttrs(r.Context(), level, "request", attrs...)
+			slog.LogAttrs(r.Context(), level, "request", append(attrs, extra...)...)
 		}()
 		next.ServeHTTP(rw, r)
 		completed = true

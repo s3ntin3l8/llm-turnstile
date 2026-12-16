@@ -5,12 +5,55 @@
 # env-var name), so "${LISTEN_ADDR:-:8080}" would set listenAddr to that
 # literal string whenever LISTEN_ADDR is unset, not fall back to 8080. Use
 # ${VAR} only for values you actually want to source from the environment;
-# these two match internal/config's own defaultConfig() defaults instead.
+# the literal values below match internal/config's own defaults instead.
+# A key whose variable is not set is a startup error.
 # Unknown keys are rejected at startup.
 
 listenAddr: ":8080"
 logLevel: "info" # debug, info, warn or error (any case)
 
+# Timeouts for reading requests and writing responses. Model requests are not
+# cut off by them: see limits.
 http:
   readTimeoutSecs: 15
   writeTimeoutSecs: 15
+
+# The LM Studio server.
+upstream:
+  url: "http://lmstudio.example:1234"
+  # apiKey: "${LMSTUDIO_API_KEY}" # only if LM Studio asks for one
+
+# The models apps may ask for. name is the model's key in LM Studio, type is
+# chat or embedding, and parallel is how many requests it serves at once. One
+# chat model is loaded at a time; embedding models stay loaded alongside it.
+models:
+  - name: "vendor/chat-model"
+    type: chat
+    parallel: 4
+  - name: "vendor/vision-model"
+    type: chat
+    parallel: 2
+  - name: "vendor/embedding-model"
+    type: embedding
+    parallel: 4
+
+# One entry per app, each with its own key. A higher priority is served first.
+apps:
+  - name: "paperless-ai"
+    apiKey: "${PAPERLESS_AI_API_KEY}"
+    priority: 1
+  - name: "chat-ui"
+    apiKey: "${CHAT_UI_API_KEY}"
+    priority: 2
+
+scheduler:
+  fairnessWaitSecs: 120 # a waiting model gets its turn after this long
+  minTurnSecs: 30 # a freshly loaded model is served at least this long
+  loadTimeoutSecs: 300
+  unloadTimeoutSecs: 60
+  probeTimeoutSecs: 10 # for asking which models are loaded
+
+limits:
+  maxRequestSecs: 900 # time on the GPU; queueing does not count
+  maxBodyMiB: 64 # requests can carry page images as base64
+  maxBufferedMiB: 512 # all bodies being read, queued or running; more get a 503
