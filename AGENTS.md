@@ -108,7 +108,7 @@ this list as the codebase grows:
 
 Workflows here are **callers** of `s3ntin3l8/.github/.github/workflows/*.yml@main`:
 `ci-cd.yml` (ci-go + docker-publish, plus a local `golangci-lint` job), `codeql.yml`, `dependency-review.yml`,
-`release-please.yml`, `ghcr-cleanup.yml`. `build-docker` needs both `test-go` and `golangci-lint`.
+`release-please.yml`, `ghcr-cleanup.yml`, `hermes.yml` (bot reviews, on a self-hosted runner). `build-docker` needs both `test-go` and `golangci-lint`.
 
 **The #1 thing to get right:** a caller job that invokes a reusable workflow needing
 write scopes **must declare a `permissions:` block** — the default `GITHUB_TOKEN`
