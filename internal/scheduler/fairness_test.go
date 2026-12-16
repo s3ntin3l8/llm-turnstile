@@ -209,8 +209,7 @@ func TestHighWaiterOfTheLoadedModelHoldsOffAnUrgentSwap(t *testing.T) {
 			t.Fatalf("state %q, want ready", state)
 		}
 
-		// Granting the last high request of a makes b urgent at once, so the
-		// normal one does not get the other slot.
+		// Once the last high request of a has its slot, b is urgent.
 		h.f.end("a")
 		h.f.end("a")
 		a1.lease.Release(scheduler.OutcomeDone)
@@ -368,5 +367,24 @@ func TestLaterUrgentWaiterWakesTheScheduler(t *testing.T) {
 		if snap := h.s.Snapshot(); snap.State != scheduler.StateDraining || snap.Target != "c" {
 			t.Fatalf("state %q target %q, want draining c", snap.State, snap.Target)
 		}
+	})
+}
+
+// Both slots are free in the same step, after a probe. Granting the last high
+// request of a makes b urgent at once, so the normal one does not get the other.
+func TestUrgencyIsAskedBeforeEveryGrant(t *testing.T) {
+	runWith(t, patient(), func(h *harness) {
+		a1, a2 := h.acquire("a"), h.acquire("a")
+		h.wait(load)
+		a3 := h.acquireAt(prioHigh, "a")
+		a4 := h.acquire("a")
+		h.acquireAt(prioHigh, "b")
+
+		h.f.probeTime = time.Second
+		a1.releaseWith(scheduler.OutcomeModelLost) // starts a probe
+		a2.release()
+		h.wait(load)
+		a3.wantGranted()
+		a4.wantWaiting()
 	})
 }
