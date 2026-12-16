@@ -28,7 +28,7 @@ type state struct {
 	// embeddings run before the next one starts.
 	embeddingTurn bool
 
-	op      *operation // the backend operation under way, if any
+	op       *operation // the backend operation under way, if any
 	draining string     // the model waiting for requests to finish, if any
 	closing  bool
 }
@@ -217,7 +217,7 @@ func (s *Scheduler) finish(r opResult) {
 	model := s.op.model
 	s.op = nil
 	s.embeddingTurn = s.embeddingTurn || model != ""
-	forTarget :=func(w *waiter) bool { return w.req.Model == model }
+	forTarget := func(w *waiter) bool { return w.req.Model == model }
 	switch {
 	case s.closing:
 	case r.changeErr != nil:
