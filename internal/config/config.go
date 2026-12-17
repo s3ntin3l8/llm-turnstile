@@ -309,7 +309,8 @@ func (u UpstreamConfig) validate() error {
 }
 
 // validateStatus checks the status page's password, if the page is on. No
-// message may contain it.
+// message may contain it. It is not checkKey on purpose: a password goes through
+// Basic authentication encoded, so it may contain spaces.
 func (c Config) validateStatus() error {
 	password := c.Status.Password // pragma: allowlist secret
 	switch {

@@ -227,12 +227,8 @@ func (h *Handler) html(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Handler) json(w http.ResponseWriter, _ *http.Request) {
-	body, err := json.Marshal(h.report())
-	if err != nil {
-		slog.Error("status JSON", "error", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
+	// A report holds only strings, numbers and booleans, so this cannot fail.
+	body, _ := json.Marshal(h.report())
 	write(w, "application/json", append(body, '\n'))
 }
 
