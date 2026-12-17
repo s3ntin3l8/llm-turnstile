@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -34,6 +35,12 @@ type state struct {
 	turnModel string
 	turnEnd   time.Time
 
+	// started is when the process began, from when a model counts as idle after
+	// a restart. active is when each configured model last had a request running
+	// or waiting, or arriving or ending.
+	started time.Time
+	active  map[string]time.Time
+
 	op       *operation // the backend operation under way, if any
 	draining string     // the model waiting for requests to finish, if any
 	closing  bool
@@ -56,16 +63,18 @@ type reply struct {
 	err   error
 }
 
-// operation is a probe (empty model), or a switch that makes model loaded.
+// operation is a probe (empty model, no idle), a switch that makes model
+// loaded, or the unloading of models that have been idle.
 type operation struct {
 	model   string
+	idle    []string // the models to unload for being idle
 	started time.Time
 }
 
 type opResult struct {
 	changeErr error // unload or load failed
 	probeErr  error // the loaded models could not be read
-	loaded    []string
+	loaded    []LoadedModel
 }
 
 func (s *Scheduler) loop() {
@@ -74,7 +83,11 @@ func (s *Scheduler) loop() {
 	// On closing, stay until the helper goroutine has reported back.
 	for !s.closing || s.op != nil {
 		var wake <-chan time.Time
-		if d, ok := s.untilForced(); ok {
+		d, ok := s.untilForced()
+		if i, idle := s.untilIdle(); idle && (!ok || i < d) {
+			d, ok = i, true
+		}
+		if ok {
 			wake = time.After(d)
 		}
 		select {
@@ -99,6 +112,7 @@ func (s *Scheduler) enqueue(w *waiter) {
 		s.confirmed = false
 	}
 	w.since = time.Now()
+	s.touch(w.req.Model)
 	s.queue = append(s.queue, w)
 }
 
@@ -116,6 +130,7 @@ func (s *Scheduler) release(l *Lease, outcome Outcome) {
 		return
 	}
 	delete(s.running, l)
+	s.touch(l.req.Model)
 	s.served[share{l.req.App, l.req.Model}] = time.Now()
 	if outcome == OutcomeModelLost {
 		delete(s.loaded, l.req.Model)
@@ -142,6 +157,7 @@ func (s *Scheduler) step() {
 	}
 	if len(s.queue) == 0 {
 		s.embeddingsDue = false // nobody is waiting for it
+		s.unloadIdle()
 		return
 	}
 	if !s.confirmed {
@@ -185,36 +201,134 @@ func (s *Scheduler) step() {
 		s.draining = model
 		return
 	}
-	var unload []string
-	if s.isChat(model) {
-		for _, m := range slices.Sorted(maps.Keys(s.loaded)) {
-			if s.isChat(m) {
-				unload = append(unload, m)
-			}
+	s.start(model, nil)
+}
+
+// unloadIdle starts unloading the configured models that have had nothing to do
+// for IdleUnload, if nothing runs and nothing waits. If it cannot start now, it
+// is tried again at the next event or when the next model falls idle.
+func (s *Scheduler) unloadIdle() {
+	if s.closing || s.op != nil || len(s.running) > 0 {
+		return
+	}
+	var due []string
+	for _, m := range s.idleCandidates() {
+		if s.idleIn(m) <= 0 {
+			due = append(due, m)
+			// Whatever happens next, the next try is a whole period away: a model
+			// that stays loaded must not be tried again at once.
+			s.touch(m)
 		}
 	}
-	s.start(model, unload)
+	if len(due) > 0 {
+		s.start("", due)
+	}
 }
+
+// idleCandidates lists the configured models that may be unloaded for being
+// idle: the loaded ones, or all of them if the loaded ones are not known, as
+// after a restart.
+func (s *Scheduler) idleCandidates() []string {
+	if s.cfg.IdleUnload == 0 {
+		return nil
+	}
+	out := slices.Sorted(maps.Keys(s.cfg.Chat))
+	out = append(out, slices.Sorted(maps.Keys(s.cfg.Embedding))...)
+	return slices.DeleteFunc(out, func(m string) bool { return s.confirmed && !s.loaded[m] })
+}
+
+// idleIn is how long until the model counts as idle.
+func (s *Scheduler) idleIn(model string) time.Duration {
+	since := s.started
+	if t := s.active[model]; t.After(since) {
+		since = t
+	}
+	return s.cfg.IdleUnload - time.Since(since)
+}
+
+// untilIdle is the time until the next model falls idle, while nothing runs and
+// nothing waits. Only time passing is covered: every other change is an event.
+func (s *Scheduler) untilIdle() (next time.Duration, ok bool) {
+	if s.closing || s.op != nil || len(s.running) > 0 || len(s.queue) > 0 {
+		return 0, false
+	}
+	for _, m := range s.idleCandidates() {
+		if d := s.idleIn(m); d > 0 && (!ok || d < next) {
+			next, ok = d, true
+		}
+	}
+	return next, ok
+}
+
+// touch records that the model had something to do just now.
+func (s *Scheduler) touch(model string) { s.active[model] = time.Now() }
 
 // start runs a backend operation in a helper goroutine, so that the loop keeps
 // serving cancellations, releases and snapshots meanwhile.
-func (s *Scheduler) start(model string, unload []string) {
-	s.op = &operation{model: model, started: time.Now()}
+func (s *Scheduler) start(model string, idle []string) {
+	s.op = &operation{model: model, idle: idle, started: time.Now()}
 	s.lost = false
-	go func() { s.results <- s.change(model, unload) }()
+	go func() { s.results <- s.change(model, idle) }()
 }
 
 // change runs on the helper goroutine and touches no state. A switch is one
 // operation, so that nothing can change the target halfway through.
-func (s *Scheduler) change(model string, unload []string) opResult {
+func (s *Scheduler) change(model string, idle []string) opResult {
 	call := func(timeout time.Duration, f func(context.Context) error) error {
 		ctx, cancel := context.WithTimeout(s.ctx, timeout)
 		defer cancel()
 		return f(ctx)
 	}
-	for _, m := range unload {
+	list := func() (models []LoadedModel, err error) {
+		err = call(s.cfg.ProbeTimeout, func(ctx context.Context) (err error) {
+			models, err = s.backend.Loaded(ctx)
+			return err
+		})
+		return models, err
+	}
+	unload := func(m string) error {
 		if err := call(s.cfg.UnloadTimeout, func(ctx context.Context) error { return s.backend.Unload(ctx, m) }); err != nil {
-			return opResult{changeErr: fmt.Errorf("unload %q: %w", m, err)}
+			return fmt.Errorf("unload %q: %w", m, err)
+		}
+		return nil
+	}
+	// Which models to unload is decided from a list read now. Loading a model
+	// evicts nothing, so a chat switch unloads every other large model, whether
+	// it is configured or not. A configured chat model goes whatever type the
+	// server gives it, and a configured embedding model stays.
+	var unloads []string
+	switch {
+	case len(idle) > 0:
+		models, err := list()
+		if err != nil {
+			return opResult{changeErr: fmt.Errorf("list models: %w", err)}
+		}
+		for _, m := range models {
+			if slices.Contains(idle, m.Name) {
+				unloads = append(unloads, m.Name)
+			}
+		}
+	case s.isChat(model):
+		models, err := list()
+		if err != nil {
+			return opResult{changeErr: fmt.Errorf("list models: %w", err)}
+		}
+		for _, m := range models {
+			// A configured chat model goes whatever type the server reports; one
+			// that is not configured only if it is an llm; an embedding model
+			// that is configured never.
+			if m.Name == model || s.limit(m.Name) > 0 && !s.isChat(m.Name) || s.limit(m.Name) == 0 && !m.LLM {
+				continue
+			}
+			if s.limit(m.Name) == 0 {
+				slog.Info("unloading a model that is not configured, so that only one large model is loaded", "model", m.Name)
+			}
+			unloads = append(unloads, m.Name)
+		}
+	}
+	for _, m := range unloads {
+		if err := unload(m); err != nil {
+			return opResult{changeErr: err}
 		}
 	}
 	if model != "" {
@@ -223,15 +337,12 @@ func (s *Scheduler) change(model string, unload []string) opResult {
 		}
 	}
 	var r opResult
-	r.probeErr = call(s.cfg.ProbeTimeout, func(ctx context.Context) (err error) {
-		r.loaded, err = s.backend.Loaded(ctx)
-		return err
-	})
+	r.loaded, r.probeErr = list()
 	return r
 }
 
 func (s *Scheduler) finish(r opResult) {
-	model := s.op.model
+	model, idle := s.op.model, s.op.idle != nil
 	s.op = nil
 	s.embeddingsDue = s.embeddingsDue || model != ""
 	forTarget := func(w *waiter) bool { return w.req.Model == model }
@@ -241,6 +352,10 @@ func (s *Scheduler) finish(r opResult) {
 	}
 	switch {
 	case s.closing:
+	case idle && (r.changeErr != nil || r.probeErr != nil):
+		// Nobody waited for this, so nobody fails. It is tried again when the
+		// models have been idle for another period.
+		s.confirmed = false
 	case r.changeErr != nil:
 		// The models may be in any state now: probe before the next grant.
 		s.confirmed = false
@@ -252,8 +367,8 @@ func (s *Scheduler) finish(r opResult) {
 	default:
 		clear(s.loaded)
 		for _, m := range r.loaded {
-			if s.limit(m) > 0 {
-				s.loaded[m] = true
+			if s.limit(m.Name) > 0 {
+				s.loaded[m.Name] = true
 			}
 		}
 		if !s.loaded[s.turnModel] {
@@ -265,6 +380,7 @@ func (s *Scheduler) finish(r opResult) {
 		case !s.loaded[model]:
 			s.fail(fmt.Errorf("%w: %q is not loaded after loading it", ErrLoadFailed, model), forTarget)
 		default:
+			s.touch(model)
 			if s.isChat(model) {
 				s.turnModel, s.turnEnd = model, time.Now().Add(s.cfg.MinTurn)
 			}
@@ -446,6 +562,7 @@ func (s *Scheduler) runningShare(req Request) (n int) {
 }
 
 func (s *Scheduler) dequeue(w *waiter) {
+	s.touch(w.req.Model)
 	s.queue = slices.DeleteFunc(s.queue, func(q *waiter) bool { return q == w })
 }
 
@@ -454,6 +571,7 @@ func (s *Scheduler) fail(err error, match func(*waiter) bool) {
 		if !match(w) {
 			return false
 		}
+		s.touch(w.req.Model)
 		w.reply <- reply{err: err}
 		return true
 	})

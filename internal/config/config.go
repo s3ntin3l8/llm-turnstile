@@ -109,6 +109,9 @@ type SchedulerConfig struct {
 	LoadTimeoutSecs   int `yaml:"loadTimeoutSecs"`
 	UnloadTimeoutSecs int `yaml:"unloadTimeoutSecs"`
 	ProbeTimeoutSecs  int `yaml:"probeTimeoutSecs"`
+	// IdleUnloadSecs is how long a configured model may have nothing running or
+	// waiting before it is unloaded. 0 never unloads.
+	IdleUnloadSecs int `yaml:"idleUnloadSecs"`
 }
 
 type LimitsConfig struct {
@@ -134,7 +137,8 @@ func defaultConfig() Config {
 			MinTurnSecs:       30,
 			LoadTimeoutSecs:   300,
 			UnloadTimeoutSecs: 60,
-			ProbeTimeoutSecs:  10,
+			ProbeTimeoutSecs:  30,
+			IdleUnloadSecs:    3600,
 		},
 		Limits: LimitsConfig{
 			MaxRequestSecs: 900,
@@ -282,6 +286,10 @@ func (c Config) validate() error {
 		if v.value < 1 || v.value > 1_000_000 {
 			return fmt.Errorf("%s must be between 1 and 1000000", v.name)
 		}
+	}
+	// Zero is allowed: it never unloads.
+	if v := c.Scheduler.IdleUnloadSecs; v < 0 || v > 1_000_000 {
+		return errors.New("scheduler.idleUnloadSecs must be between 0 and 1000000")
 	}
 	if c.Limits.MaxBufferedMiB < c.Limits.MaxBodyMiB {
 		return errors.New("limits.maxBufferedMiB must be at least limits.maxBodyMiB")

@@ -21,6 +21,15 @@ model is loaded and has room, and only the proxy loads and unloads models.
 - Requests for the loaded model run in parallel, up to the model's limit.
 - A request for another model waits until the running ones are done. Only then is
   the model swapped, with explicit unload and load calls.
+- One large model is loaded at a time, because LM Studio's explicit load does not
+  evict anything. A swap to a chat model therefore unloads **every other
+  configured chat model that is loaded, whatever type LM Studio reports for it,
+  and every other loaded model of type `llm` that is not in `config.yaml`, such
+  as one you loaded by hand.** Configured embedding models, and unconfigured
+  models of other types, are left alone.
+- A configured model that has had nothing running or waiting for
+  `idleUnloadSecs` (an hour by default) is unloaded, so that it does not keep the
+  GPU. Models that are not in `config.yaml` are never unloaded for being idle.
 - A waiting model gets its turn after `fairnessWaitSecs`, or sooner for a
   [high priority](#priority-and-sharing) request. A freshly loaded model is
   served for at least `minTurnSecs` as long as it has work.
@@ -59,6 +68,9 @@ Any OpenAI client works with these two. The
 
 The model names stay the same. Every app has to go through the proxy: one that
 still talks to LM Studio directly can unload a model under a running request.
+The proxy cannot see requests sent directly to LM Studio: it does not count them
+as use, so a model they keep busy may still be unloaded for being idle or to make
+room for another, and a model they load is unloaded at the next swap.
 
 A request may now wait in the queue before anything comes back, at times for
 minutes. Give the app a client timeout that allows for that.
@@ -145,9 +157,9 @@ Fields of `/status.json`:
 | Field | |
 |---|---|
 | `generatedAt` | time of the answer, RFC 3339, UTC |
-| `state` | `ready`, `draining`, `loading`, `probing` (asking which models are loaded) or `closed` |
+| `state` | `ready`, `draining`, `loading`, `probing` (asking which models are loaded), `unloading` (models that were idle) or `closed` |
 | `target` | the model being drained for or loaded, else empty |
-| `operationSeconds` | how long the load (unloading included) or probe has run; `null` otherwise, also while draining |
+| `operationSeconds` | how long the load (unloading included), probe or idle unload has run; `null` otherwise, also while draining |
 | `models[]` | `name`, `type`, `loaded`, `running`, `parallel`, `waiting` |
 | `running[]` | `app`, `model`, `priority`, `seconds` running; longest first |
 | `waiting[]` | `app`, `model`, `priority`, `seconds` waiting; longest first, at most 50 |
@@ -180,7 +192,8 @@ variable is not set and other mistakes stop the server at startup.
 | `scheduler.minTurnSecs` | 30 | |
 | `scheduler.loadTimeoutSecs` | 300 | |
 | `scheduler.unloadTimeoutSecs` | 60 | |
-| `scheduler.probeTimeoutSecs` | 10 | |
+| `scheduler.probeTimeoutSecs` | 30 | for asking which models are loaded; the list is asked again for up to 10 s while LM Studio answers 5xx during a load |
+| `scheduler.idleUnloadSecs` | 3600 | a configured model with nothing running or waiting for this long is unloaded; 0 never unloads. After a restart it counts from the start, and a configured model left over from before is unloaded too |
 | `limits.maxRequestSecs` | 900 | time on the GPU; queueing does not count |
 | `limits.maxBodyMiB` | 64 | |
 | `limits.maxBufferedMiB` | 512 | all request bodies being read, queued or running; at least `maxBodyMiB` |

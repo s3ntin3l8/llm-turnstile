@@ -15,6 +15,7 @@
 <p class="state">
 {{- if eq .State "loading"}}<strong>Swapping:</strong> loading <code>{{.Target}}</code>
 {{- else if eq .State "draining"}}<strong>Draining:</strong> waiting for running requests to finish before loading <code>{{.Target}}</code>
+{{- else if eq .State "unloading"}}<strong>Unloading:</strong> unloading models that have been idle
 {{- else if eq .State "probing"}}<strong>Probing:</strong> asking the model server which models are loaded
 {{- else if eq .State "closed"}}<strong>Closed:</strong> the proxy is shutting down
 {{- else}}<strong>Ready:</strong> no swap under way

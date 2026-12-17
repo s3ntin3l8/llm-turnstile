@@ -148,7 +148,7 @@ func (h *Handler) report() report {
 		BufferedBytes:      h.opts.Buffered(),
 		BufferedLimitBytes: h.opts.BufferedLimit,
 	}
-	if snap.State == scheduler.StateLoading || snap.State == scheduler.StateProbing {
+	if slices.Contains([]scheduler.State{scheduler.StateLoading, scheduler.StateProbing, scheduler.StateUnloading}, snap.State) {
 		s := seconds(snap.OperationElapsed)
 		r.OperationSeconds = &s
 	}

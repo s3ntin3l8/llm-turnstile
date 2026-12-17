@@ -2,7 +2,9 @@ package status
 
 import (
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/s3ntin3l8/llm-turnstile/internal/scheduler"
 )
@@ -39,5 +41,26 @@ func TestDuration(t *testing.T) {
 		if got := duration(seconds); got != want {
 			t.Errorf("duration(%d) = %q, want %q", seconds, got, want)
 		}
+	}
+}
+
+// An idle unload is shown as what it is, with the time it has run.
+func TestUnloadingState(t *testing.T) {
+	h, err := New(Options{
+		Password: "placeholder-status", // pragma: allowlist secret
+		Snapshot: func() scheduler.Snapshot {
+			return scheduler.Snapshot{State: scheduler.StateUnloading, OperationElapsed: 5 * time.Second}
+		},
+		Buffered: func() int64 { return 0 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := h.report(); r.State != "unloading" || r.Target != "" || r.OperationSeconds == nil {
+		t.Errorf("report = %+v", r)
+	}
+	var out strings.Builder
+	if err := page.Execute(&out, h.report()); err != nil || !strings.Contains(out.String(), "Unloading:") {
+		t.Errorf("page = %v, %.300q", err, out.String())
 	}
 }

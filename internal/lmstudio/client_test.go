@@ -1,6 +1,8 @@
 package lmstudio
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/s3ntin3l8/llm-turnstile/internal/scheduler"
 )
 
 // server answers the model list with instances of model "m" and records the
@@ -45,7 +50,9 @@ func client(t *testing.T, h http.Handler, key string) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(u, key)
+	c := New(u, key)
+	c.retryFor, c.pause = 250*time.Millisecond, time.Millisecond
+	return c
 }
 
 func TestModelsAndLoaded(t *testing.T) {
@@ -53,8 +60,8 @@ func TestModelsAndLoaded(t *testing.T) {
 	if got, err := c.Models(t.Context()); err != nil || !slices.Equal(got, []string{"m", "other"}) {
 		t.Errorf("Models = %q, %v", got, err)
 	}
-	if got, err := c.Loaded(t.Context()); err != nil || !slices.Equal(got, []string{"m"}) {
-		t.Errorf("Loaded = %q, %v", got, err)
+	if got, err := c.Loaded(t.Context()); err != nil || !slices.Equal(got, []scheduler.LoadedModel{{Name: "m", LLM: true}}) {
+		t.Errorf("Loaded = %v, %v", got, err)
 	}
 }
 
@@ -120,8 +127,8 @@ func TestChangesNeedTheList(t *testing.T) {
 	if err := c.Unload(t.Context(), "m"); err == nil {
 		t.Error("Unload = nil, want an error")
 	}
-	if want := []string{http.MethodGet, http.MethodGet}; !slices.Equal(calls, want) {
-		t.Errorf("calls = %q", calls)
+	if len(calls) == 0 || slices.ContainsFunc(calls, func(m string) bool { return m != http.MethodGet }) {
+		t.Errorf("calls = %q, want lists only", calls)
 	}
 }
 
@@ -189,5 +196,94 @@ func TestKey(t *testing.T) {
 func TestTransportIgnoresProxyEnvironment(t *testing.T) {
 	if NewTransport().Proxy != nil {
 		t.Error("the transport may send requests through a proxy")
+	}
+}
+
+// The list answers 5xx for a while after a model starts to load.
+func TestListIsRetriedOn5xx(t *testing.T) {
+	n := 0
+	c := client(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if n++; n < 4 {
+			http.Error(w, "loading", http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, `{"models":[{"type":"llm","key":"m","loaded_instances":[{"id":"m"}]}]}`)
+	}), "")
+	got, err := c.Loaded(t.Context())
+	if err != nil || n != 4 || !slices.Equal(got, []scheduler.LoadedModel{{Name: "m", LLM: true}}) {
+		t.Errorf("Loaded = %v, %v after %d calls, want success on the fourth", got, err, n)
+	}
+}
+
+func TestListIsNotRetriedOtherwise(t *testing.T) {
+	for name, handler := range map[string]http.HandlerFunc{
+		"4xx":       func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no", http.StatusUnauthorized) },
+		"malformed": func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `<html>`) },
+		"no list":   func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := 0
+			c := client(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n++; handler(w, r) }), "")
+			if _, err := c.Loaded(t.Context()); err == nil || n != 1 {
+				t.Errorf("Loaded = %v after %d calls, want an error after one", err, n)
+			}
+		})
+	}
+	t.Run("connection refused", func(t *testing.T) {
+		srv := httptest.NewServer(http.NotFoundHandler())
+		u, _ := url.Parse(srv.URL)
+		srv.Close()
+		c := New(u, "")
+		start := time.Now()
+		if _, err := c.Loaded(t.Context()); err == nil || time.Since(start) > c.pause {
+			t.Errorf("Loaded = %v after %v, want an immediate error", err, time.Since(start))
+		}
+	})
+}
+
+// A load or an unload is sent once, whatever the answer.
+func TestChangesAreNeverRetried(t *testing.T) {
+	s := &server{instances: []string{"m"}}
+	s.fail = func(w http.ResponseWriter, _ string) bool {
+		http.Error(w, "boom", http.StatusInternalServerError)
+		return true
+	}
+	c := client(t, s, "")
+	_ = c.Unload(t.Context(), "m")
+	if len(s.calls) != 1 {
+		t.Errorf("calls = %q, want the unload once", s.calls)
+	}
+	s.instances, s.calls = nil, nil
+	_ = c.Load(t.Context(), "m")
+	if len(s.calls) != 1 {
+		t.Errorf("calls = %q, want the load once", s.calls)
+	}
+}
+
+// The error is the server's last answer, not a bare deadline, whether the retry
+// limit or the caller's context ends it, and the caller's context still ends it.
+func TestListRetryEndsWithTheLastAnswer(t *testing.T) {
+	always500 := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "loading", http.StatusInternalServerError)
+	})
+	c := client(t, always500, "")
+	_, err := c.Loaded(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "status 500") || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("after the retry limit: %v, want the last status", err)
+	}
+
+	c.retryFor, c.pause = time.Minute, 5*time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = c.Loaded(ctx)
+	if err == nil || !strings.Contains(err.Error(), "status 500") || time.Since(start) > 5*time.Second {
+		t.Errorf("after the caller's deadline: %v in %v, want the last status soon", err, time.Since(start))
+	}
+
+	ctx, cancel = context.WithCancel(t.Context())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if _, err = c.Loaded(ctx); err == nil || ctx.Err() == nil || time.Since(start) > 5*time.Second {
+		t.Errorf("after the caller is gone: %v, want an error as soon as it is", err)
 	}
 }

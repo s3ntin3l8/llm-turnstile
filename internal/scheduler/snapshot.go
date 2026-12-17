@@ -11,11 +11,12 @@ import (
 type State string
 
 const (
-	StateReady    State = "ready"    // serving, or idle
-	StateDraining State = "draining" // waiting for requests to finish
-	StateProbing  State = "probing"  // reading the loaded models
-	StateLoading  State = "loading"  // unloading and loading
-	StateClosed   State = "closed"
+	StateReady     State = "ready"     // serving, or idle
+	StateDraining  State = "draining"  // waiting for requests to finish
+	StateProbing   State = "probing"   // reading the loaded models
+	StateLoading   State = "loading"   // unloading and loading
+	StateUnloading State = "unloading" // unloading models that have been idle
+	StateClosed    State = "closed"
 )
 
 // Snapshot is a view of the scheduler at one moment.
@@ -55,6 +56,8 @@ func (s *Scheduler) snapshot() Snapshot {
 	switch {
 	case s.closing:
 		snap.State = StateClosed
+	case s.op != nil && s.op.idle != nil:
+		snap.State = StateUnloading
 	case s.op != nil && s.op.model == "":
 		snap.State = StateProbing
 	case s.op != nil:
