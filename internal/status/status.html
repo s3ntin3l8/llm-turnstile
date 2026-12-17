@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="5">
+<meta name="color-scheme" content="light dark">
+<title>llm-turnstile status</title>
+<link rel="stylesheet" href="/status.css">
+</head>
+<body>
+<main>
+<h1>llm-turnstile</h1>
+
+<p class="state">
+{{- if eq .State "loading"}}<strong>Swapping:</strong> loading <code>{{.Target}}</code>
+{{- else if eq .State "draining"}}<strong>Draining:</strong> waiting for running requests to finish before loading <code>{{.Target}}</code>
+{{- else if eq .State "probing"}}<strong>Probing:</strong> asking the model server which models are loaded
+{{- else if eq .State "closed"}}<strong>Closed:</strong> the proxy is shutting down
+{{- else}}<strong>Ready:</strong> no swap under way
+{{- end}}
+{{- with .OperationSeconds}} (for {{duration .}}){{end}}.</p>
+
+<h2>Models</h2>
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">Model</th><th scope="col">Loaded</th><th scope="col" class="num">Running / limit</th><th scope="col" class="num">Waiting</th></tr></thead>
+<tbody>
+{{- range .Models}}
+<tr><th scope="row">{{.Name}}<br><small class="muted">{{.Type}}</small></th><td>{{if .Loaded}}<strong class="loaded">&#10003; loaded</strong>{{else}}<span class="muted">not loaded</span>{{end}}</td><td class="num">{{.Running}} / {{.Parallel}}</td><td class="num">{{.Waiting}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+<p class="muted">Loaded is what the model server last reported.</p>
+
+<h2>Running ({{len .Running}})</h2>
+{{- if .Running}}
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">App</th><th scope="col">Model</th><th scope="col">Priority</th><th scope="col" class="num">Running for</th></tr></thead>
+<tbody>
+{{- range .Running}}
+<tr><td>{{.App}}</td><td>{{.Model}}</td><td>{{.Priority}}</td><td class="num">{{duration .Seconds}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+{{- else}}
+<p class="muted">Nothing is running.</p>
+{{- end}}
+
+<h2>Waiting ({{.WaitingTotal}})</h2>
+{{- if .WaitingTruncated}}
+<p><strong>Only the {{len .Waiting}} longest waiting are listed below.</strong> All of them, by app and model:</p>
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">App</th><th scope="col">Model</th><th scope="col" class="num">Waiting</th></tr></thead>
+<tbody>
+{{- range .WaitingCounts}}
+<tr><td>{{.App}}</td><td>{{.Model}}</td><td class="num">{{.Count}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+{{- end}}
+{{- if .Waiting}}
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">App</th><th scope="col">Model</th><th scope="col">Priority</th><th scope="col" class="num">Waiting for</th></tr></thead>
+<tbody>
+{{- range .Waiting}}
+<tr><td>{{.App}}</td><td>{{.Model}}</td><td>{{.Priority}}</td><td class="num">{{duration .Seconds}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+{{- else}}
+<p class="muted">Nothing is waiting.</p>
+{{- end}}
+
+<footer class="muted">
+<p>Request bodies held: {{mib .BufferedBytes}} of {{mib .BufferedLimitBytes}}.</p>
+<p>As of <time datetime="{{.GeneratedAt}}">{{.GeneratedAt}}</time>; reloads every 5 seconds. <a href="/status.json">JSON</a></p>
+</footer>
+</main>
+</body>
+</html>

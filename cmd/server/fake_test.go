@@ -47,6 +47,7 @@ type fakeLM struct {
 	last     *http.Request
 	lastBody []byte
 	failLoad bool
+	slowLoad time.Duration
 	hangList bool
 }
 
@@ -204,7 +205,10 @@ func (f *fakeLM) load(w http.ResponseWriter, body []byte) {
 	var req struct{ Model string }
 	_ = json.Unmarshal(body, &req)
 	f.begin("load " + req.Model)
-	time.Sleep(20 * time.Millisecond)
+	f.mu.Lock()
+	delay := max(f.slowLoad, 20*time.Millisecond)
+	f.mu.Unlock()
+	time.Sleep(delay)
 	f.idle("end of loading " + req.Model)
 
 	f.mu.Lock()

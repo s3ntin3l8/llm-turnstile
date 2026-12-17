@@ -28,11 +28,19 @@ type Config struct {
 	Apps       []App           `yaml:"apps"`
 	Scheduler  SchedulerConfig `yaml:"scheduler"`
 	Limits     LimitsConfig    `yaml:"limits"`
+	Status     StatusConfig    `yaml:"status"`
 }
 
 type HTTPConfig struct {
 	ReadTimeoutSecs  int `yaml:"readTimeoutSecs"`
 	WriteTimeoutSecs int `yaml:"writeTimeoutSecs"`
+}
+
+// StatusConfig is the status page. It is off unless enabled, and then needs a
+// password of its own.
+type StatusConfig struct {
+	Enabled  bool   `yaml:"enabled"`
+	Password string `yaml:"password"`
 }
 
 // UpstreamConfig is the LM Studio server.
@@ -249,6 +257,10 @@ func (c Config) validate() error {
 		}
 	}
 
+	if err := c.validateStatus(); err != nil {
+		return err
+	}
+
 	for _, v := range []struct {
 		name  string
 		value int
@@ -292,6 +304,33 @@ func (u UpstreamConfig) validate() error {
 	}
 	if err := checkKey(u.APIKey); err != nil {
 		return fmt.Errorf("upstream: %w", err)
+	}
+	return nil
+}
+
+// validateStatus checks the status page's password, if the page is on. No
+// message may contain it. It is not checkKey on purpose: a password goes through
+// Basic authentication encoded, so it may contain spaces.
+func (c Config) validateStatus() error {
+	password := c.Status.Password // pragma: allowlist secret
+	switch {
+	case !c.Status.Enabled:
+		return nil
+	case password == "":
+		return errors.New("status.password is required when the status page is enabled")
+	case unexpanded(password):
+		return errors.New("status.password contains an environment variable that is not set")
+	case len(password) > MaxKeyLen:
+		return fmt.Errorf("status.password is longer than %d bytes", MaxKeyLen)
+	case strings.IndexFunc(password, unicode.IsControl) >= 0:
+		return errors.New("status.password must not contain control characters")
+	case password == c.Upstream.APIKey: // pragma: allowlist secret
+		return errors.New("status.password must not be the upstream apiKey")
+	}
+	for _, a := range c.Apps {
+		if a.APIKey == password { // pragma: allowlist secret
+			return fmt.Errorf("status.password must not be the apiKey of app %q", a.Name)
+		}
 	}
 	return nil
 }

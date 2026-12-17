@@ -192,6 +192,14 @@ func TestLoadRejectsBadSections(t *testing.T) {
 		"negative request":       {minimal + "limits: {maxRequestSecs: -1}", "limits.maxRequestSecs"},
 		"huge body":              {minimal + "limits: {maxBodyMiB: 100000000}", "limits.maxBodyMiB"},
 		"unknown setting":        {minimal + "limits: {maxBodyMB: 1}", "maxBodyMB"},
+		"status, no password":    {minimal + "status: {enabled: true}", "status.password is required"},
+		"status password empty":  {minimal + "status: {enabled: true, password: \"${EMPTY_KEY}\"}", "status.password is required"},
+		"status password unset":  {minimal + "status: {enabled: true, password: \"${NOT_SET_KEY}\"}", "status.password contains an environment variable"},
+		"status password long":   {minimal + "status: {enabled: true, password: " + secret + strings.Repeat("x", MaxKeyLen) + "}", "status.password is longer"},
+		"status password tab":    {minimal + "status: {enabled: true, password: \"" + secret + "\\t\"}", "control characters"},
+		"status password is key": {upstream + models + "apps: [{name: a, apiKey: " + secret + "}]\nstatus: {enabled: true, password: " + secret + "}", `the apiKey of app "a"`},
+		"status is upstream key": {server("url: \"http://lmstudio.example\", apiKey: "+secret) + "status: {enabled: true, password: " + secret + "}", "the upstream apiKey"},
+		"misspelled status key":  {minimal + "status: {enable: true}", "enable"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -204,6 +212,22 @@ func TestLoadRejectsBadSections(t *testing.T) {
 				t.Errorf("error shows the key: %v", err)
 			}
 		})
+	}
+}
+
+func TestLoadStatus(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimal))
+	if err != nil || cfg.Status.Enabled {
+		t.Fatalf("status = %+v, %v; want off by default", cfg.Status, err)
+	}
+	// A page that is off needs no password, set or not.
+	if _, err := Load(writeConfig(t, minimal+"status: {enabled: false, password: \"${NOT_SET_KEY}\"}")); err != nil {
+		t.Errorf("disabled with an unset password: %v", err)
+	}
+	t.Setenv("TEST_STATUS_PASSWORD", "placeholder status") // pragma: allowlist secret
+	cfg, err = Load(writeConfig(t, minimal+"status: {enabled: true, password: \"${TEST_STATUS_PASSWORD}\"}"))
+	if err != nil || !cfg.Status.Enabled || cfg.Status.Password != "placeholder status" { // pragma: allowlist secret
+		t.Errorf("status = %+v, %v", cfg.Status, err)
 	}
 }
 

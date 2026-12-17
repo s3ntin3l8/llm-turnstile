@@ -65,3 +65,10 @@ limits:
   maxRequestSecs: 900 # time on the GPU; queueing does not count
   maxBodyMiB: 64 # requests can carry page images as base64
   maxBufferedMiB: 512 # all bodies being read, queued or running; more get a 503
+
+# A page for the operator at /status, with the same data at /status.json: what
+# is loaded, what runs and what waits. Off by default. When on, it asks for this
+# password (HTTP Basic, any user name), which must not be a key from above.
+status:
+  enabled: false
+  password: "${STATUS_PASSWORD}" # only read when enabled

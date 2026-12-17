@@ -36,6 +36,7 @@ tests, docs, issues and pull requests.
 | `internal/config/` | YAML config loader and validation, with `${VAR}` environment expansion (no `:-default` support — see `config.example.yaml`'s comment) |
 | `internal/httpapi/` | `net/http` server setup: route mux, security headers, panic recovery, request logging (`AddLogAttrs`), `/health` |
 | `internal/proxy/` | The `/v1` API: API keys, model check, lease, `httputil.ReverseProxy`, OpenAI-style errors |
+| `internal/status/` | The operator's page: `/status`, `/status.json`, `/status.css`, behind its own password. `html/template` and CSS embedded in the binary. `routes` in `serve.go` mounts it only when enabled |
 | `internal/lmstudio/` | LM Studio's management API; the scheduler's `Backend` |
 | `internal/scheduler/` | Decides which request may use the model server, and is the only thing that loads or unloads models. One goroutine owns the state (`loop.go`); backend calls run in a helper goroutine. Talks to the server through the `Backend` interface; no `net/http` |
 | `config.example.yaml` | Reference config with `${VAR}` placeholders |
@@ -116,6 +117,14 @@ this list as the codebase grows:
   both.
 - **Errors sent to apps never carry the backend's text**, which names the upstream host. No log
   line or config error may contain a key, a prompt or a response.
+- **The status page shows metadata only:** app and model names, priorities, times, counts.
+  Never a prompt, response, key, upstream URL or backend error. It gets a `Snapshot` function,
+  the models and the buffered bytes, nothing that could reach those.
+- **The status page makes no backend call** and changes nothing: it has no client for the model
+  server, and `Snapshot` leaves idle and probe state alone.
+- **The status page is off unless enabled, and then needs its own password**, which must not
+  equal an app's or the upstream key.
+- **The status page works under `default-src 'self'`:** no inline style or script.
 - **The scheduler closes as soon as shutdown begins** (`RegisterOnShutdown`), or queued
   requests would wait out the shutdown timeout.
 - **LM Studio is never asked to load a model that has an instance**, which could create a
