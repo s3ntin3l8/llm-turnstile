@@ -78,8 +78,8 @@ this list as the codebase grows:
 - **The scheduler loop never blocks on a backend call**, and backend calls use the scheduler's own
   contexts, so no client can cancel a load.
 - **A free slot goes by priority, then to the app with the fewest requests running on that
-  model, then to the app whose last request on it ended longest ago, then by arrival**, chosen
-  anew for every grant, since each grant changes the counts. Without the third rule the counts
+  model, then to the app whose last request on it ended longest ago (one that had none first),
+  then by arrival**, chosen anew for every grant, since each grant changes the counts. Without the third rule the counts
   are all zero whenever a one-slot model is free, and one backlog holds up every other app.
   Slots are work-conserving: one stays empty only if nobody may use it (swap under way,
   admissions stopped, or the app's `maxParallel`).

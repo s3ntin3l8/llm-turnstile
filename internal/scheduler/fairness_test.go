@@ -389,8 +389,8 @@ func TestUrgencyIsAskedBeforeEveryGrant(t *testing.T) {
 	})
 }
 
-// wantTurns releases the running request of model b, one at a time, and checks
-// which app gets the slot next.
+// wantTurns releases the running request, one at a time, and checks which app
+// gets the slot next.
 func (h *harness) wantTurns(running *pending, queued map[string][]*pending, apps ...string) *pending {
 	h.t.Helper()
 	for _, app := range apps {
