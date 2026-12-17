@@ -4,7 +4,7 @@ A small proxy that sits in front of [LM Studio](https://lmstudio.ai) and lets
 several apps share one GPU that holds one large model at a time.
 
 **Status: early development.** The proxy and its scheduler work and are tested
-against a stand-in for LM Studio. There is no status page yet.
+against a stand-in for LM Studio.
 
 ## Why
 
@@ -29,7 +29,7 @@ model is loaded and has room, and only the proxy loads and unloads models.
 - Each app has its own API key.
 
 Out of scope for now: several GPU machines, hosted models, a database and an
-admin UI.
+admin UI. The [status page](#status-page) only shows.
 
 ## Quick Start
 
@@ -69,6 +69,7 @@ minutes. Give the app a client timeout that allows for that.
 | `POST /v1/embeddings` | for models of type `embedding` |
 | `GET /v1/models` | the configured models that LM Studio offers; does not queue |
 | `GET /health` | no key; says only that the proxy runs, not that LM Studio does |
+| `GET /status`, `GET /status.json` | the [status page](#status-page), if it is on; its own password |
 
 Everything else is `404`, LM Studio's `/api/...` management endpoints included.
 The proxy sends no CORS headers, so it cannot be called from a web page on
@@ -114,6 +115,50 @@ not count.
 On a model with `parallel: 1`, apps of equal priority are served in the order
 their requests came.
 
+## Status page
+
+`/status` shows why requests wait: which models are loaded, whether a model is
+being loaded or the proxy is draining for one, what runs and what waits, for how
+long, by app and with its priority. It reloads every 5 seconds and runs no
+JavaScript. `/status.json` has the same data.
+
+It is off by default. To turn it on:
+
+```yaml
+status:
+  enabled: true
+  password: "${STATUS_PASSWORD}"
+```
+
+The browser asks for a user name and the password; any user name will do. App
+keys do not open the page, and the password must differ from them and from the
+upstream key. It is sent with every request, so the advice about TLS in
+[Quick Start](#quick-start) applies. Wrong passwords are not rate-limited: use a
+long random one.
+
+The page shows metadata only: app and model names, priorities, times and counts.
+It has no prompts, responses, keys, LM Studio address or error messages, and
+looking at it makes no call to LM Studio. So "loaded" is what LM Studio last
+reported, and may be out of date after an idle spell.
+
+Fields of `/status.json`:
+
+| Field | |
+|---|---|
+| `generatedAt` | time of the answer, RFC 3339, UTC |
+| `state` | `ready`, `draining`, `loading`, `probing` (asking which models are loaded) or `closed` |
+| `target` | the model being drained for or loaded, else empty |
+| `operationSeconds` | how long the load (unloading included) or probe has run; `null` otherwise, also while draining |
+| `models[]` | `name`, `type`, `loaded`, `running`, `parallel`, `waiting` |
+| `running[]` | `app`, `model`, `priority`, `seconds` running; longest first |
+| `waiting[]` | `app`, `model`, `priority`, `seconds` waiting; longest first, at most 50 |
+| `waitingTotal` | all waiting requests |
+| `waitingTruncated` | `true` if `waiting` does not list them all |
+| `waitingCounts[]` | `app`, `model`, `count` over all waiting requests, largest first |
+| `bufferedBytes`, `bufferedLimitBytes` | request bodies held, and `limits.maxBufferedMiB` in bytes |
+
+Successful requests for the status paths are logged at `debug`.
+
 ## Configuration
 
 See [`config.example.yaml`](config.example.yaml). `${VAR}` is replaced by the
@@ -140,6 +185,8 @@ variable is not set and other mistakes stop the server at startup.
 | `limits.maxRequestSecs` | 900 | time on the GPU; queueing does not count |
 | `limits.maxBodyMiB` | 64 | |
 | `limits.maxBufferedMiB` | 512 | all request bodies being read, queued or running; at least `maxBodyMiB` |
+| `status.enabled` | `false` | the [status page](#status-page) |
+| `status.password` | required if enabled | up to 512 bytes; not an app's or the upstream key |
 
 A request reserves the length it declares, or `maxBodyMiB` while its length is
 not known, and is refused at once if that does not fit. The limit counts body

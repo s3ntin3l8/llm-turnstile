@@ -114,6 +114,16 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// polled reports whether a path is asked for over and over, by a health check
+// or by the status page's refresh, so that its successes are not worth a line.
+func polled(path string) bool {
+	switch path {
+	case "/health", "/status", "/status.json", "/status.css":
+		return true
+	}
+	return false
+}
+
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -131,7 +141,7 @@ func loggingMiddleware(next http.Handler) http.Handler {
 			}
 
 			level := slog.LevelInfo
-			if r.URL.Path == "/health" && completed && status >= 200 && status < 300 {
+			if polled(r.URL.Path) && completed && status >= 200 && status < 300 {
 				level = slog.LevelDebug
 			}
 			attrs := []slog.Attr{

@@ -16,6 +16,7 @@ import (
 	"github.com/s3ntin3l8/llm-turnstile/internal/lmstudio"
 	"github.com/s3ntin3l8/llm-turnstile/internal/proxy"
 	"github.com/s3ntin3l8/llm-turnstile/internal/scheduler"
+	"github.com/s3ntin3l8/llm-turnstile/internal/status"
 )
 
 // timings are the durations the service runs with. They are apart from
@@ -96,18 +97,47 @@ func newService(cfg config.Config, t timings) (*service, error) {
 	}, sched, client)
 
 	s := &service{proxy: api, scheduler: sched, shutdown: t.shutdown}
-	s.server = httpapi.New(cfg, api)
-	handler := s.server.Handler
+	handler, err := routes(cfg, sched, api)
+	if err != nil {
+		sched.Close()
+		return nil, err
+	}
+	s.server = httpapi.New(cfg, handler)
+	inner := s.server.Handler
 	s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.handlers.Add(1)
 		defer s.handlers.Done()
-		handler.ServeHTTP(w, r)
+		inner.ServeHTTP(w, r)
 	})
 	s.server.ReadTimeout, s.server.WriteTimeout = t.read, t.write
 	// Queued requests would otherwise wait out the whole shutdown timeout.
 	// net/http runs this once it has stopped accepting connections.
 	s.server.RegisterOnShutdown(sched.Close)
 	return s, nil
+}
+
+// routes is the proxy, with the status page in front of it if that is on. When
+// it is off, its paths are unknown endpoints like any other.
+func routes(cfg config.Config, sched *scheduler.Scheduler, api *proxy.Proxy) (http.Handler, error) {
+	if !cfg.Status.Enabled {
+		return api, nil
+	}
+	page, err := status.New(status.Options{
+		Password:      cfg.Status.Password,
+		Models:        cfg.Models,
+		Snapshot:      sched.Snapshot,
+		Buffered:      api.Buffered,
+		BufferedLimit: int64(cfg.Limits.MaxBufferedMiB) << 20,
+	})
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", api)
+	for _, path := range status.Paths {
+		mux.Handle(path, page)
+	}
+	return mux, nil
 }
 
 // serve runs on l until ctx is done, which is a clean shutdown (nil), or until

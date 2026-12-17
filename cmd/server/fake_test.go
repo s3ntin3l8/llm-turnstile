@@ -37,17 +37,18 @@ type fakeLM struct {
 	// gate is what "hold" and "stream" requests wait for.
 	gate chan struct{}
 
-	mu       sync.Mutex
-	loaded   map[string]bool
-	inFlight map[*http.Request]running
-	changing bool     // a load or unload is under way
-	history  []string // loads and unloads
-	probes   int
-	started  int // model requests
-	last     *http.Request
-	lastBody []byte
-	failLoad bool
-	hangList bool
+	mu        sync.Mutex
+	loaded    map[string]bool
+	inFlight  map[*http.Request]running
+	changing  bool     // a load or unload is under way
+	history   []string // loads and unloads
+	probes    int
+	started   int // model requests
+	last      *http.Request
+	lastBody  []byte
+	failLoad  bool
+	loadDelay time.Duration
+	hangList  bool
 }
 
 // running is a model request being answered.
@@ -204,7 +205,10 @@ func (f *fakeLM) load(w http.ResponseWriter, body []byte) {
 	var req struct{ Model string }
 	_ = json.Unmarshal(body, &req)
 	f.begin("load " + req.Model)
-	time.Sleep(20 * time.Millisecond)
+	f.mu.Lock()
+	delay := max(f.loadDelay, 20*time.Millisecond)
+	f.mu.Unlock()
+	time.Sleep(delay)
 	f.idle("end of loading " + req.Model)
 
 	f.mu.Lock()

@@ -58,7 +58,8 @@ type reply struct {
 
 // operation is a probe (empty model), or a switch that makes model loaded.
 type operation struct {
-	model string
+	model   string
+	started time.Time
 }
 
 type opResult struct {
@@ -198,7 +199,7 @@ func (s *Scheduler) step() {
 // start runs a backend operation in a helper goroutine, so that the loop keeps
 // serving cancellations, releases and snapshots meanwhile.
 func (s *Scheduler) start(model string, unload []string) {
-	s.op = &operation{model: model}
+	s.op = &operation{model: model, started: time.Now()}
 	s.lost = false
 	go func() { s.results <- s.change(model, unload) }()
 }

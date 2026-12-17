@@ -22,6 +22,8 @@ const (
 type Snapshot struct {
 	State  State
 	Target string // the model being drained for or loaded
+	// OperationElapsed is how long the load or probe under way has run, or zero.
+	OperationElapsed time.Duration
 	// Loaded lists the configured models the backend last reported.
 	Loaded  []string
 	Running []Entry // oldest lease first
@@ -47,6 +49,9 @@ func (s *Scheduler) Snapshot() Snapshot {
 
 func (s *Scheduler) snapshot() Snapshot {
 	snap := Snapshot{State: StateReady, Loaded: slices.Sorted(maps.Keys(s.loaded))}
+	if s.op != nil {
+		snap.OperationElapsed = time.Since(s.op.started)
+	}
 	switch {
 	case s.closing:
 		snap.State = StateClosed
