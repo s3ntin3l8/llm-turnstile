@@ -89,10 +89,12 @@ When a slot of the loaded model is free, it goes to:
 
 1. the highest priority,
 2. then the app with the fewest requests running on that model,
-3. then the request that came first.
+3. then the app whose last request on that model ended longest ago (an app that
+   had none comes first),
+4. then the request that came first.
 
 So an app that is alone can use every slot. Two busy apps share four slots two
-and two.
+and two. On a model with `parallel: 1`, they take turns.
 
 No app waits forever. A request that has waited `fairnessWaitSecs` goes first if
 its app had nothing running on that model for that long. A long backlog does not
@@ -110,9 +112,6 @@ Swapping the model:
 
 `maxParallel` limits how many chat requests an app runs at once. Embeddings do
 not count.
-
-On a model with `parallel: 1`, apps of equal priority are served in the order
-their requests came.
 
 ## Configuration
 
