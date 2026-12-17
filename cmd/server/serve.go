@@ -41,6 +41,7 @@ func timingsFrom(cfg config.Config) timings {
 			LoadTimeout:   config.Seconds(s.LoadTimeoutSecs),
 			UnloadTimeout: config.Seconds(s.UnloadTimeoutSecs),
 			ProbeTimeout:  config.Seconds(s.ProbeTimeoutSecs),
+			IdleUnload:    config.Seconds(s.IdleUnloadSecs),
 		},
 		maxRequest: config.Seconds(cfg.Limits.MaxRequestSecs),
 		body:       2 * time.Minute,

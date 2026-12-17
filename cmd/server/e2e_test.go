@@ -862,3 +862,72 @@ func TestMixedLoad(t *testing.T) {
 	wg.Wait()
 	r.idle()
 }
+
+// An explicit load evicts nothing in LM Studio: the fake fails the test if a
+// chat model is loaded next to another large one, configured or not.
+func TestChatSwitchUnloadsAModelThatIsNotConfigured(t *testing.T) {
+	r := newRig(t)
+	r.lm.set(func() { r.lm.loaded["vendor/other"] = true })
+	r.ask(keyOne, chatA, "").ok()
+	if got, want := r.lm.changes(), "unload vendor/other, load "+chatA; got != want {
+		t.Errorf("changes = %q, want %q", got, want)
+	}
+	logged := r.logs.records("unloading a model that is not configured, so that only one large model is loaded")
+	if len(logged) != 1 || logged[0]["model"] != "vendor/other" || logged[0]["level"] != "INFO" {
+		t.Errorf("log lines = %v, want one at info about the unconfigured model", logged)
+	}
+	// An embedding model is not a swap.
+	r.ask(keyOne, embed, "").ok()
+	if got, want := r.lm.changes(), "unload vendor/other, load "+chatA+", load "+embed; got != want {
+		t.Errorf("changes = %q, want %q", got, want)
+	}
+}
+
+// The list answers 500 while a model loads, and shortly after.
+func TestListSurvivesALoad(t *testing.T) {
+	r := newRig(t, func(_ *config.Config, d *timings) { d.list = 5 * time.Second })
+	r.lm.set(func() { r.lm.slowLoad, r.lm.listDown = time.Second, 50*time.Millisecond })
+	loading := r.ask(keyOne, chatA, "")
+	r.until("the load", func() bool { return strings.Contains(r.lm.changes(), "load") })
+	resp := r.send(http.MethodGet, "/v1/models", keyOne, nil).wait()
+	if resp.status != 200 || !strings.Contains(resp.body, chatA) {
+		t.Errorf("list during a load: got %d %q", resp.status, resp.body)
+	}
+	loading.ok()
+	r.lm.mu.Lock()
+	fails := r.lm.listFails
+	r.lm.mu.Unlock()
+	if fails == 0 {
+		t.Error("the fake never answered 500, so nothing was retried")
+	}
+}
+
+func TestIdleModelIsUnloaded(t *testing.T) {
+	r := newRig(t, func(_ *config.Config, d *timings) { d.scheduler.IdleUnload = 300 * time.Millisecond })
+	r.ask(keyOne, chatA, "").ok()
+	r.until("the idle unload", func() bool { return strings.Contains(r.lm.changes(), "unload "+chatA) })
+	// The next request loads it again.
+	r.ask(keyOne, chatA, "").ok()
+	if got, want := r.lm.changes(), "load "+chatA+", unload "+chatA+", load "+chatA; got != want {
+		t.Errorf("changes = %q, want %q", got, want)
+	}
+}
+
+// After a restart nothing is known about what is loaded, and no request comes.
+func TestIdleUnloadOfAModelLeftOverFromBefore(t *testing.T) {
+	r := newRig(t, func(_ *config.Config, d *timings) { d.scheduler.IdleUnload = 300 * time.Millisecond })
+	r.lm.set(func() { r.lm.loaded[chatA] = true; r.lm.loaded["vendor/other"] = true })
+	r.until("the idle unload", func() bool { return r.lm.changes() == "unload "+chatA })
+	r.lm.mu.Lock()
+	defer r.lm.mu.Unlock()
+	if !r.lm.loaded["vendor/other"] {
+		t.Error("a model that is not configured was unloaded for being idle")
+	}
+}
+
+func TestIdleUnloadReachesTheScheduler(t *testing.T) {
+	cfg := config.Config{Scheduler: config.SchedulerConfig{IdleUnloadSecs: 7}}
+	if got := timingsFrom(cfg).scheduler.IdleUnload; got != 7*time.Second {
+		t.Errorf("IdleUnload = %v, want 7s", got)
+	}
+}

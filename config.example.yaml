@@ -26,6 +26,8 @@ upstream:
 # The models apps may ask for. name is the model's key in LM Studio, type is
 # chat or embedding, and parallel is how many requests it serves at once. One
 # chat model is loaded at a time; embedding models stay loaded alongside it.
+# Switching to a chat model unloads every other model of type "llm" that LM
+# Studio has loaded, listed here or not, even one loaded by hand.
 models:
   - name: "vendor/chat-model"
     type: chat
@@ -59,7 +61,10 @@ scheduler:
   minTurnSecs: 30 # a freshly loaded model is served at least this long
   loadTimeoutSecs: 300
   unloadTimeoutSecs: 60
-  probeTimeoutSecs: 10 # for asking which models are loaded
+  probeTimeoutSecs: 30 # for asking which models are loaded; a list that fails while a model loads is retried for 10 s within it
+  # A configured model with nothing running or waiting for this long is
+  # unloaded; 0 never unloads. After a restart, counted from the start.
+  idleUnloadSecs: 3600
 
 limits:
   maxRequestSecs: 900 # time on the GPU; queueing does not count

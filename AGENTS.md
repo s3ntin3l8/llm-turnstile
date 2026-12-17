@@ -129,6 +129,22 @@ this list as the codebase grows:
   requests would wait out the shutdown timeout.
 - **LM Studio is never asked to load a model that has an instance**, which could create a
   second one.
+- **A switch to a chat model first unloads every other loaded model of type `llm`, configured or
+  not.** LM Studio's explicit `POST /api/v1/models/load` evicts nothing, so a model the config does
+  not name (loaded by hand) would otherwise share the GPU. The list is read inside the switch
+  operation, not taken from older state. Unconfigured embeddings, models of other types and
+  configured embedding models are left alone, and loading an embedding model unloads nothing.
+  There is no option to turn this off.
+- **An idle unload is an ordinary backend operation.** It starts only when nothing runs and
+  nothing waits, one at a time, and a failed one fails nobody. `scheduler.idleUnloadSecs` (0 =
+  never, so `New` must not turn it into a default) counts per configured model from its last
+  request arriving or ending, or from the start of the process. Every try resets the clock, so a
+  model that stays loaded is tried again only after another period. Unconfigured models are never
+  unloaded for being idle.
+- **Only the model list is retried**, on a 5xx answer, because LM Studio answers 5xx for a few
+  seconds while a model loads. A load or unload is never repeated, and 4xx, malformed answers and
+  connection errors are not retried. The error that is returned is the last answer, not the bare
+  deadline.
 
 ## CI/CD — uses centralized reusable workflows
 

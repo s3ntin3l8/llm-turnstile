@@ -3,7 +3,9 @@
 //
 // The server holds one large chat model at a time and swaps as soon as a request
 // names another one, killing whatever is running. So every request first takes a
-// Lease with Acquire, and a swap happens only while nothing is in flight.
+// Lease with Acquire, and a swap happens only while nothing is in flight. A swap
+// unloads every other large model, configured or not, because an explicit load
+// evicts nothing.
 //
 // The scheduler counts a request as in flight until its Lease is released. It
 // relies on every lease being released: one that is not blocks all further loads
@@ -24,10 +26,18 @@ import (
 // Backend is the model server. Calls must return when their context is done, or
 // the scheduler stalls.
 type Backend interface {
-	// Loaded reports the models that are currently loaded.
-	Loaded(ctx context.Context) ([]string, error)
+	// Loaded reports the models that are currently loaded, configured or not.
+	Loaded(ctx context.Context) ([]LoadedModel, error)
 	Load(ctx context.Context, model string) error
 	Unload(ctx context.Context, model string) error
+}
+
+// LoadedModel is a model the backend reports as loaded.
+type LoadedModel struct {
+	Name string
+	// LLM is true for a large language model, the kind of which only one may
+	// be loaded. It is false for embedding models and for types not known.
+	LLM bool
 }
 
 // Config names the models the scheduler serves. A zero duration selects its
@@ -59,7 +69,13 @@ type Config struct {
 	MinTurn       time.Duration
 	LoadTimeout   time.Duration // default 5 minutes
 	UnloadTimeout time.Duration // default 1 minute
-	ProbeTimeout  time.Duration // default 10 seconds
+	// ProbeTimeout bounds one read of the loaded models. The backend client may
+	// retry for a few seconds within it. Default 30 seconds.
+	ProbeTimeout time.Duration
+	// IdleUnload is how long a configured model may have nothing running or
+	// waiting before it is unloaded. Zero never unloads, unlike the settings
+	// above, where it selects the default.
+	IdleUnload time.Duration
 }
 
 // Errors returned by Acquire, possibly wrapping the backend's own error. A load
@@ -179,7 +195,7 @@ func New(cfg Config, backend Backend) (*Scheduler, error) {
 		{&cfg.MinTurn, 30 * time.Second},
 		{&cfg.LoadTimeout, 5 * time.Minute},
 		{&cfg.UnloadTimeout, time.Minute},
-		{&cfg.ProbeTimeout, 10 * time.Second},
+		{&cfg.ProbeTimeout, 30 * time.Second},
 	} {
 		if *d.value < 0 {
 			return nil, errors.New("scheduler: negative duration")
@@ -187,6 +203,10 @@ func New(cfg Config, backend Backend) (*Scheduler, error) {
 		if *d.value == 0 {
 			*d.value = d.fallback
 		}
+	}
+
+	if cfg.IdleUnload < 0 {
+		return nil, errors.New("scheduler: negative duration")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -202,6 +222,8 @@ func New(cfg Config, backend Backend) (*Scheduler, error) {
 			running: map[*Lease]bool{},
 			loaded:  map[string]bool{},
 			served:  map[share]time.Time{},
+			active:  map[string]time.Time{},
+			started: time.Now(),
 		},
 	}
 	go s.loop()

@@ -49,6 +49,11 @@ type fakeLM struct {
 	failLoad bool
 	slowLoad time.Duration
 	hangList bool
+	// Like the real server, the list answers 500 while a model loads, and for
+	// listDown after that if a test asks for it: every retry costs a pause.
+	listDown  time.Duration
+	listUntil time.Time
+	listFails int // how many lists were answered with 500
 }
 
 // running is a model request being answered.
@@ -150,6 +155,12 @@ func (f *fakeLM) list(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.probes++
 	hang := f.hangList
+	if f.changing || time.Now().Before(f.listUntil) {
+		f.listFails++
+		f.mu.Unlock()
+		http.Error(w, `{"error":"loading"}`, http.StatusInternalServerError)
+		return
+	}
 	type instance struct {
 		ID string `json:"id"`
 	}
@@ -162,6 +173,9 @@ func (f *fakeLM) list(w http.ResponseWriter, r *http.Request) {
 	// The last one is offered by the server but not configured in the proxy.
 	for _, key := range []string{chatA, chatB, embed, "vendor/other"} {
 		m := model{Key: key, Type: "llm", Instances: []instance{}}
+		if key == embed {
+			m.Type = "embedding"
+		}
 		if f.loaded[key] {
 			m.Instances = append(m.Instances, instance{ID: key})
 		}
@@ -214,6 +228,7 @@ func (f *fakeLM) load(w http.ResponseWriter, body []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.changing = false
+	f.listUntil = time.Now().Add(f.listDown)
 	if f.failLoad {
 		http.Error(w, `{"error":"out of memory"}`, http.StatusInternalServerError)
 		return

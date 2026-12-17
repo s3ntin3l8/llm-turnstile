@@ -473,7 +473,7 @@ func TestAlreadyLoadedModelIsNotReloaded(t *testing.T) {
 	})
 }
 
-func TestOtherConfiguredChatModelsAreUnloadedFirst(t *testing.T) {
+func TestOtherLargeModelsAreUnloadedFirst(t *testing.T) {
 	run(t, func(h *harness) {
 		h.f.add("b")
 		h.f.add("c")
@@ -482,7 +482,8 @@ func TestOtherConfiguredChatModelsAreUnloadedFirst(t *testing.T) {
 		a := h.acquire("a")
 		h.wait(time.Minute)
 		a.wantGranted()
-		h.wantCalls("unload b, unload c, load a")
+		// The embedding model stays; the unconfigured large model goes too.
+		h.wantCalls("unload b, unload c, unload unconfigured, load a")
 	})
 }
 
@@ -657,8 +658,8 @@ func TestSnapshot(t *testing.T) {
 		if snap.State != scheduler.StateReady || !slices.Equal(snap.Loaded, []string{"a"}) {
 			t.Errorf("state %q loaded %v, want ready and a", snap.State, snap.Loaded)
 		}
-		// The lease was granted after a probe, a load and a probe.
-		running := scheduler.Entry{App: "app", Model: "a", Priority: prioHigh, Elapsed: 10*time.Second + load - 5020*time.Millisecond}
+		// The lease was granted after a probe, a list, a load and a probe.
+		running := scheduler.Entry{App: "app", Model: "a", Priority: prioHigh, Elapsed: 10*time.Second + load - 5030*time.Millisecond}
 		if !slices.Equal(snap.Running, []scheduler.Entry{running}) {
 			t.Errorf("running = %+v, want %+v", snap.Running, running)
 		}

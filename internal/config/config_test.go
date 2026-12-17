@@ -189,6 +189,8 @@ func TestLoadRejectsBadSections(t *testing.T) {
 		"buffer under one body":  {minimal + "limits: {maxBodyMiB: 8, maxBufferedMiB: 7}", "at least limits.maxBodyMiB"},
 		"body over the buffer":   {minimal + "limits: {maxBodyMiB: 513}", "at least limits.maxBodyMiB"},
 		"zero wait":              {minimal + "scheduler: {fairnessWaitSecs: 0}", "scheduler.fairnessWaitSecs"},
+		"negative idle unload":   {minimal + "scheduler: {idleUnloadSecs: -1}", "scheduler.idleUnloadSecs"},
+		"huge idle unload":       {minimal + "scheduler: {idleUnloadSecs: 2000000}", "scheduler.idleUnloadSecs"},
 		"negative request":       {minimal + "limits: {maxRequestSecs: -1}", "limits.maxRequestSecs"},
 		"huge body":              {minimal + "limits: {maxBodyMiB: 100000000}", "limits.maxBodyMiB"},
 		"unknown setting":        {minimal + "limits: {maxBodyMB: 1}", "maxBodyMB"},
@@ -262,5 +264,16 @@ func TestSlogLevel(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("SlogLevel(%q) = %v, %v; want %v", in, got, err, want)
 		}
+	}
+}
+
+func TestIdleUnloadSetting(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimal))
+	if err != nil || cfg.Scheduler.IdleUnloadSecs != 3600 {
+		t.Errorf("default: %d, %v, want 3600", cfg.Scheduler.IdleUnloadSecs, err)
+	}
+	cfg, err = Load(writeConfig(t, minimal+"scheduler: {idleUnloadSecs: 0}\n"))
+	if err != nil || cfg.Scheduler.IdleUnloadSecs != 0 {
+		t.Errorf("zero: %d, %v, want 0 to stay 0", cfg.Scheduler.IdleUnloadSecs, err)
 	}
 }

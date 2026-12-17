@@ -42,7 +42,14 @@ type fake struct {
 	// fail, if set, decides the error of a call: "probe", "load x" or
 	// "unload x".
 	fail       func(call string) error
-	forgetLoad bool // Load succeeds but loads nothing
+	forgetLoad bool            // Load succeeds but loads nothing
+	notLLM     map[string]bool // models of a type that is not "llm", configured or not
+	asLLM      map[string]bool // models reported as "llm" whatever the config says
+}
+
+// llm reports whether the server calls the model a large language model.
+func (f *fake) llm(model string) bool {
+	return f.asLLM[model] || f.cfg.Embedding[model] == 0 && !f.notLLM[model]
 }
 
 func newFake(t testing.TB, cfg scheduler.Config) *fake {
@@ -51,17 +58,23 @@ func newFake(t testing.TB, cfg scheduler.Config) *fake {
 		cfg:       cfg,
 		loaded:    map[string]bool{},
 		changed:   map[string]int{},
+		notLLM:    map[string]bool{},
+		asLLM:     map[string]bool{},
 		inFlight:  map[string]int{},
 		loadTime:  5 * time.Second,
 		probeTime: 10 * time.Millisecond,
 	}
 }
 
-func (f *fake) Loaded(ctx context.Context) ([]string, error) {
-	var models []string
+func (f *fake) Loaded(ctx context.Context) ([]scheduler.LoadedModel, error) {
+	var models []scheduler.LoadedModel
 	var seen map[string]int
 	err := f.call(ctx, "probe", f.probeTime, func() {
-		models = slices.Sorted(maps.Keys(f.loaded))
+		for _, name := range slices.Sorted(maps.Keys(f.loaded)) {
+			// The embedding models are the ones the config says; any other is a
+			// large model, configured or not.
+			models = append(models, scheduler.LoadedModel{Name: name, LLM: f.llm(name)})
+		}
 		seen = maps.Clone(f.changed)
 	}, func() error {
 		// The scheduler learns of a change only when a probe that saw it
@@ -80,8 +93,10 @@ func (f *fake) Load(ctx context.Context, model string) error {
 	return f.call(ctx, "load "+model, f.loadTime, f.checkIdle, func() error {
 		f.checkIdle()
 		if f.cfg.Chat[model] > 0 {
+			// An explicit load evicts nothing. A model unknown to the scheduler is
+			// a large one too.
 			for other := range f.loaded {
-				if other != model && f.cfg.Chat[other] > 0 && f.changed[other] == 0 {
+				if other != model && f.cfg.Embedding[other] == 0 && f.llm(other) && f.changed[other] == 0 {
 					f.t.Errorf("loading chat model %q while %q is loaded", model, other)
 				}
 			}
