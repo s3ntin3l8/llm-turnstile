@@ -326,7 +326,7 @@ func TestStatusCutsOffTheWaitingList(t *testing.T) {
 
 func TestStatusDuringALoad(t *testing.T) {
 	r := newRig(t, withStatus)
-	r.lm.set(func() { r.lm.loadDelay = 2 * time.Second })
+	r.lm.set(func() { r.lm.slowLoad = 2 * time.Second })
 	c := r.ask(keyOne, chatA, "")
 	r.until("loading", func() bool { return r.service.scheduler.Snapshot().State == scheduler.StateLoading })
 	if got := r.report(); got.State != "loading" || got.Target != chatA || got.OperationSeconds == nil {

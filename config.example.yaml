@@ -71,4 +71,4 @@ limits:
 # password (HTTP Basic, any user name), which must not be a key from above.
 status:
   enabled: false
-  # password: "${STATUS_PASSWORD}"
+  password: "${STATUS_PASSWORD}" # only read when enabled

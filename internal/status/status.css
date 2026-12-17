@@ -49,6 +49,7 @@ h2 {
 /* A table too wide for the screen scrolls on its own. */
 .scroll {
 	overflow-x: auto;
+	margin-bottom: 1rem;
 }
 
 table {
