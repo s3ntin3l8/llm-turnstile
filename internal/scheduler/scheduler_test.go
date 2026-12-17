@@ -20,6 +20,12 @@ const load = 20 * time.Second
 // overdue is longer than the fairness wait.
 const overdue = 3 * time.Minute
 
+const (
+	prioLow  = scheduler.PriorityLow
+	prioNorm = scheduler.PriorityNormal
+	prioHigh = scheduler.PriorityHigh
+)
+
 func TestLoadedModelRunsInParallelUpToItsLimit(t *testing.T) {
 	run(t, func(h *harness) {
 		first, second, third := h.acquire("a"), h.acquire("a"), h.acquire("a")
@@ -54,7 +60,7 @@ func TestPriorityThenArrivalOrdersWaiters(t *testing.T) {
 	run(t, func(h *harness) {
 		running := h.acquire("b")
 		h.wait(load)
-		low, high1, high2 := h.acquireAt(1, "b"), h.acquireAt(5, "b"), h.acquireAt(5, "b")
+		low, high1, high2 := h.acquireAt(prioLow, "b"), h.acquireAt(prioHigh, "b"), h.acquireAt(prioHigh, "b")
 		running.release()
 		high1.wantGranted()
 		high2.wantWaiting()
@@ -70,8 +76,8 @@ func TestPriorityChoosesTheNextModelButDoesNotInterruptTheLoadedOne(t *testing.T
 	run(t, func(h *harness) {
 		a1 := h.acquire("a")
 		h.wait(load)
-		b, c := h.acquireAt(1, "b"), h.acquireAt(5, "c")
-		a2 := h.acquireAt(0, "a")
+		b, c := h.acquireAt(prioLow, "b"), h.acquireAt(prioHigh, "c")
+		a2 := h.acquire("a")
 		a2.wantGranted() // the loaded model keeps being admitted
 		a1.release()
 		a2.release()
@@ -123,9 +129,9 @@ func TestLongestOverdueWaiterChoosesTheModel(t *testing.T) {
 	run(t, func(h *harness) {
 		a := h.acquire("a")
 		h.wait(load)
-		b := h.acquireAt(1, "b")
+		b := h.acquireAt(prioLow, "b")
 		h.wait(time.Second)
-		c := h.acquireAt(9, "c")
+		c := h.acquireAt(prioHigh, "c")
 		h.wait(overdue)
 		a.release()
 		h.wait(load)
@@ -160,9 +166,9 @@ func TestOverdueWaiterOfTheSameModelBeatsPriority(t *testing.T) {
 	run(t, func(h *harness) {
 		running := h.acquire("b")
 		h.wait(load)
-		low := h.acquireAt(1, "b")
+		low := h.acquireAs("app-two", prioLow, "b")
 		h.wait(overdue)
-		high := h.acquireAt(5, "b")
+		high := h.acquireAt(prioHigh, "b")
 		running.release()
 		low.wantGranted()
 		high.wantWaiting()
@@ -643,7 +649,7 @@ func TestEmbeddingLoadWaitsForChatRequests(t *testing.T) {
 
 func TestSnapshot(t *testing.T) {
 	run(t, func(h *harness) {
-		h.acquireAt(3, "a")
+		h.acquireAt(prioHigh, "a")
 		h.wait(load)
 		h.acquire("b")
 		h.wait(10 * time.Second)
@@ -652,7 +658,7 @@ func TestSnapshot(t *testing.T) {
 			t.Errorf("state %q loaded %v, want ready and a", snap.State, snap.Loaded)
 		}
 		// The lease was granted after a probe, a load and a probe.
-		running := scheduler.Entry{App: "app", Model: "a", Priority: 3, Elapsed: 10*time.Second + load - 5020*time.Millisecond}
+		running := scheduler.Entry{App: "app", Model: "a", Priority: prioHigh, Elapsed: 10*time.Second + load - 5020*time.Millisecond}
 		if !slices.Equal(snap.Running, []scheduler.Entry{running}) {
 			t.Errorf("running = %+v, want %+v", snap.Running, running)
 		}
@@ -730,6 +736,7 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		"both kinds":     {Chat: map[string]int{"a": 1}, Embedding: map[string]int{"a": 1}},
 		"negative value": {FairnessWait: -1},
 		"negative turn":  {MinTurn: -1},
+		"negative cap":   {MaxParallel: map[string]int{"app": -1}},
 	} {
 		if s, err := scheduler.New(cfg, nil); err == nil {
 			s.Close()

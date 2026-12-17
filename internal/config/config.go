@@ -13,6 +13,8 @@ import (
 	"unicode"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/s3ntin3l8/llm-turnstile/internal/scheduler"
 )
 
 var envVarRe = regexp.MustCompile(`\$\{([^}]+)\}`)
@@ -57,9 +59,40 @@ const MaxKeyLen = 512
 
 // App is a client of the proxy.
 type App struct {
-	Name     string `yaml:"name"`
-	APIKey   string `yaml:"apiKey"`
-	Priority int    `yaml:"priority"` // higher is served first
+	Name   string `yaml:"name"`
+	APIKey string `yaml:"apiKey"`
+	// Priority is used for requests that ask for none: low, normal (the
+	// default) or high.
+	Priority string `yaml:"priority"`
+	// MaxPriority is the highest a request may ask for. Default: Priority.
+	MaxPriority string `yaml:"maxPriority"`
+	// MaxParallel is how many chat requests may run at once; 0 is no limit.
+	MaxParallel int `yaml:"maxParallel"`
+}
+
+// Priorities returns the app's default and highest priority. The errors do not
+// quote the value: a key may have ended up there.
+func (a App) Priorities() (def, highest scheduler.Priority, err error) {
+	parse := func(setting, value string, unset scheduler.Priority) (scheduler.Priority, error) {
+		if value == "" {
+			return unset, nil
+		}
+		p, ok := scheduler.ParsePriority(value)
+		if !ok {
+			return 0, fmt.Errorf("%s must be low, normal or high", setting)
+		}
+		return p, nil
+	}
+	if def, err = parse("priority", a.Priority, scheduler.PriorityNormal); err != nil {
+		return 0, 0, err
+	}
+	if highest, err = parse("maxPriority", a.MaxPriority, def); err != nil {
+		return 0, 0, err
+	}
+	if highest < def {
+		return 0, 0, errors.New("maxPriority must not be below priority")
+	}
+	return def, highest, nil
 }
 
 type SchedulerConfig struct {
@@ -208,6 +241,12 @@ func (c Config) validate() error {
 			return fmt.Errorf("app %q: apiKey is longer than %d bytes", a.Name, MaxKeyLen)
 		}
 		keys[a.APIKey] = a.Name // pragma: allowlist secret
+		if _, _, err := a.Priorities(); err != nil {
+			return fmt.Errorf("app %q: %w", a.Name, err)
+		}
+		if a.MaxParallel < 0 {
+			return fmt.Errorf("app %q: maxParallel must not be negative", a.Name)
+		}
 	}
 
 	for _, v := range []struct {

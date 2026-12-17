@@ -64,7 +64,14 @@ type Proxy struct {
 type app struct {
 	config.App
 	key [config.MaxKeyLen]byte
+	// priority is used when a request asks for none, maxPriority caps what it
+	// may ask for.
+	priority, maxPriority scheduler.Priority
 }
+
+// priorityHeader lets a request say how soon it wants to be served. It is not
+// forwarded: see rewrite.
+const priorityHeader = "X-Turnstile-Priority"
 
 // New returns a proxy. Requests are forwarded only with a lease from s.
 func New(opts Options, s *scheduler.Scheduler, lister ModelLister) *Proxy {
@@ -75,6 +82,8 @@ func New(opts Options, s *scheduler.Scheduler, lister ModelLister) *Proxy {
 	for _, a := range opts.Apps {
 		known := app{App: a}
 		copy(known.key[:], a.APIKey)
+		// config.Load has checked them; a bad one means normal.
+		known.priority, known.maxPriority, _ = a.Priorities()
 		p.apps = append(p.apps, known)
 	}
 	return p
@@ -86,7 +95,7 @@ func (p *Proxy) Buffered() int64 { return p.bodies.held() }
 // ServeHTTP serves the three endpoints. Everything else is not found, above all
 // the model server's management API, which only the scheduler may use.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var serve func(http.ResponseWriter, *http.Request, config.App)
+	var serve func(http.ResponseWriter, *http.Request, *app)
 	switch r.Method + " " + r.URL.Path {
 	case "POST /v1/chat/completions":
 		serve = p.forwardTo("v1/chat/completions", config.TypeChat)
@@ -110,24 +119,25 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // authenticate finds the app that sent the request. It takes the same time
 // whichever key matches, or none.
-func (p *Proxy) authenticate(r *http.Request) (config.App, bool) {
+func (p *Proxy) authenticate(r *http.Request) (*app, bool) {
 	scheme, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	key = strings.TrimSpace(key)
 	var sent [config.MaxKeyLen]byte
 	copy(sent[:], key)
-	var found config.App
+	var found *app
 	ok := false
-	for _, a := range p.apps {
+	for i := range p.apps {
+		a := &p.apps[i]
 		// The lengths are compared too: the buffers of a key and of the same
 		// key with zero bytes or with more than fits are alike.
 		if subtle.ConstantTimeCompare(sent[:], a.key[:])&subtle.ConstantTimeEq(int32(len(key)), int32(len(a.APIKey))) == 1 {
-			found, ok = a.App, true
+			found, ok = a, true
 		}
 	}
 	return found, ok && strings.EqualFold(scheme, "Bearer")
 }
 
-func (p *Proxy) listModels(w http.ResponseWriter, r *http.Request, _ config.App) {
+func (p *Proxy) listModels(w http.ResponseWriter, r *http.Request, _ *app) {
 	ctx, cancel := context.WithTimeout(r.Context(), p.opts.ListTimeout)
 	defer cancel()
 	offered, err := p.lister.Models(ctx)
@@ -159,8 +169,18 @@ func (p *Proxy) listModels(w http.ResponseWriter, r *http.Request, _ config.App)
 }
 
 // forwardTo returns the handler of an endpoint that needs a model of the type.
-func (p *Proxy) forwardTo(path, modelType string) func(http.ResponseWriter, *http.Request, config.App) {
-	return func(w http.ResponseWriter, r *http.Request, a config.App) {
+func (p *Proxy) forwardTo(path, modelType string) func(http.ResponseWriter, *http.Request, *app) {
+	return func(w http.ResponseWriter, r *http.Request, a *app) {
+		priority := a.priority
+		if v := r.Header.Get(priorityHeader); v != "" {
+			asked, ok := scheduler.ParsePriority(v)
+			if !ok {
+				refuseUnread(w, apiError{http.StatusBadRequest, "invalid_request_error", "invalid_request",
+					priorityHeader + " must be low, normal or high"})
+				return
+			}
+			priority = min(asked, a.maxPriority)
+		}
 		// The body stays in memory until the handler returns, queued and running
 		// time included, so room for it is reserved before it is read.
 		if r.ContentLength > p.opts.MaxBody {
@@ -202,7 +222,7 @@ func (p *Proxy) forwardTo(path, modelType string) func(http.ResponseWriter, *htt
 		httpapi.AddLogAttrs(r.Context(), slog.String("model", model))
 
 		queued := time.Now()
-		lease, err := p.scheduler.Acquire(r.Context(), scheduler.Request{App: a.Name, Priority: a.Priority, Model: model})
+		lease, err := p.scheduler.Acquire(r.Context(), scheduler.Request{App: a.Name, Priority: priority, Model: model})
 		httpapi.AddLogAttrs(r.Context(), slog.Duration("queue", time.Since(queued)))
 		if err != nil {
 			p.refuse(w, r, err)

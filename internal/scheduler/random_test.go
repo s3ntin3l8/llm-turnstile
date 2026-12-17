@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -16,9 +17,10 @@ import (
 
 var seedFlag = flag.Uint64("seed", 0, "replay one seed of TestRandom")
 
-// TestRandom throws arrivals, cancellations, failing backend calls, lost models
-// and outside changes at the scheduler. The fake checks the rules; this checks
-// that every request ends.
+// TestRandom throws arrivals from several apps at all priorities, cancellations,
+// failing backend calls, lost models and outside changes at the scheduler. The
+// fake checks the rules; this checks the apps' limits, that no free slot is left
+// while a request may use it, and that every request ends.
 func TestRandom(t *testing.T) {
 	seeds := []uint64{*seedFlag}
 	if *seedFlag == 0 {
@@ -49,11 +51,13 @@ func random(t *testing.T, seed uint64) {
 	n, upTo := source(0)
 	outsideN, outsideUpTo := source(1)
 	backendN, _ := source(2)
-	models := []string{"a", "a", "a", "b", "b", "c", "e", "e", "f"}
+	models := []string{"a", "a", "a", "b", "b", "c", "d", "d", "e", "e", "f"}
+	apps := []string{"app-one", "app-two", "app-three"}
 
 	cfg := config()
 	cfg.LoadTimeout = 20 * time.Second
 	cfg.MinTurn = 1 + upTo(3*time.Minute) // shorter or longer than the fairness wait
+	cfg.MaxParallel = map[string]int{"app-one": n(3), "app-two": n(5)}
 	f := newFake(t, cfg)
 	f.loadTime = upTo(10 * time.Second)
 	f.probeTime = upTo(time.Second)
@@ -93,11 +97,32 @@ func random(t *testing.T, seed uint64) {
 	gap := time.Duration(1+n(30)) * time.Second
 	closeEarly := n(10) == 0
 
+	// Now and then, once everything has settled, look for a waiter that could
+	// have been granted.
+	idle := make(chan struct{})
+	checked := make(chan struct{})
+	lookN, lookUpTo := source(3)
+	go func() {
+		defer close(checked)
+		for {
+			select {
+			case <-idle:
+				return
+			case <-time.After(lookUpTo(20*time.Second).Truncate(time.Second) + time.Duration(lookN(2))):
+			}
+			synctest.Wait()
+			checkWorkConserving(t, cfg, s.Snapshot())
+		}
+	}()
+
+	var mu sync.Mutex
+	chatting := map[string]int{} // chat leases held, by app
+
 	var requests sync.WaitGroup
 	for range 80 {
 		time.Sleep(upTo(gap))
 		model := models[n(len(models))]
-		req := scheduler.Request{App: "app", Priority: n(3), Model: model}
+		req := scheduler.Request{App: apps[n(len(apps))], Priority: scheduler.Priority(n(3) - 1), Model: model}
 		ctx, cancel := context.WithCancel(t.Context())
 		if n(5) == 0 {
 			// A multiple of a second, to collide with grants now and then.
@@ -119,6 +144,18 @@ func random(t *testing.T, seed uint64) {
 				t.Errorf("Acquire: %v", err)
 				return
 			}
+			count := func(d int) {
+				if cfg.Chat[model] == 0 {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				chatting[req.App] += d
+				if limit := cfg.MaxParallel[req.App]; limit > 0 && chatting[req.App] > limit {
+					t.Errorf("%s holds %d chat leases, limit %d", req.App, chatting[req.App], limit)
+				}
+			}
+			count(1)
 			outcome := scheduler.OutcomeDone
 			if !f.begin(model) {
 				outcome = scheduler.OutcomeModelLost
@@ -130,6 +167,7 @@ func random(t *testing.T, seed uint64) {
 				}
 				f.end(model)
 			}
+			count(-1) // before the release, which may grant the next one
 			lease.Release(outcome)
 			if releaseTwice {
 				lease.Release(outcome)
@@ -156,6 +194,30 @@ func random(t *testing.T, seed uint64) {
 	if snap := s.Snapshot(); len(snap.Running)+len(snap.Queued) != 0 {
 		t.Errorf("left over: %+v", snap)
 	}
+	close(idle)
+	<-checked
 	close(stop)
 	synctest.Wait()
+}
+
+// checkWorkConserving reports a queued request that nothing keeps from running.
+// Only a ready scheduler is checked: otherwise a probe, a load or a drain does.
+func checkWorkConserving(t *testing.T, cfg scheduler.Config, snap scheduler.Snapshot) {
+	if snap.State != scheduler.StateReady {
+		return
+	}
+	onModel, chatOfApp := map[string]int{}, map[string]int{}
+	for _, e := range snap.Running {
+		onModel[e.Model]++
+		if cfg.Chat[e.Model] > 0 {
+			chatOfApp[e.App]++
+		}
+	}
+	for _, e := range snap.Queued {
+		limit := max(cfg.Chat[e.Model], cfg.Embedding[e.Model])
+		capped := cfg.Chat[e.Model] > 0 && cfg.MaxParallel[e.App] > 0 && chatOfApp[e.App] >= cfg.MaxParallel[e.App]
+		if slices.Contains(snap.Loaded, e.Model) && onModel[e.Model] < limit && !capped {
+			t.Errorf("%+v waits with a free slot: %+v", e, snap)
+		}
+	}
 }

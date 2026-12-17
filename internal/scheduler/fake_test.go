@@ -15,10 +15,10 @@ import (
 	"github.com/s3ntin3l8/llm-turnstile/internal/scheduler"
 )
 
-// config has chat models a, b and c, and embedding models e and f.
+// config has chat models a, b, c and d, and embedding models e and f.
 func config() scheduler.Config {
 	return scheduler.Config{
-		Chat:      map[string]int{"a": 2, "b": 1, "c": 1},
+		Chat:      map[string]int{"a": 2, "b": 1, "c": 1, "d": 4},
 		Embedding: map[string]int{"e": 2, "f": 1},
 	}
 }
@@ -249,14 +249,20 @@ type pending struct {
 	err    error
 }
 
-func (h *harness) acquire(model string) *pending { return h.acquireAt(0, model) }
+func (h *harness) acquire(model string) *pending {
+	return h.acquireAt(scheduler.PriorityNormal, model)
+}
 
-func (h *harness) acquireAt(priority int, model string) *pending {
+func (h *harness) acquireAt(priority scheduler.Priority, model string) *pending {
+	return h.acquireAs("app", priority, model)
+}
+
+func (h *harness) acquireAs(app string, priority scheduler.Priority, model string) *pending {
 	ctx, cancel := context.WithCancel(h.t.Context())
 	p := &pending{h: h, model: model, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
-		p.lease, p.err = h.s.Acquire(ctx, scheduler.Request{App: "app", Priority: priority, Model: model})
+		p.lease, p.err = h.s.Acquire(ctx, scheduler.Request{App: app, Priority: priority, Model: model})
 		if p.err == nil {
 			p.sent = h.f.begin(model)
 		}
