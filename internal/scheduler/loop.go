@@ -291,7 +291,9 @@ func (s *Scheduler) swapOrder() []*waiter {
 
 // compareSlot orders two waiters for a free slot of a loaded model; equal ones
 // go by arrival. A starved one comes first, then the higher priority, then the
-// app with the fewest requests on the model. The counts change with every grant.
+// app with the fewest requests on the model, then the app whose last request on
+// it ended longest ago, so that apps take turns. The counts change with every
+// grant.
 func (s *Scheduler) compareSlot(a, b *waiter) int {
 	x, y := s.starved(a), s.starved(b)
 	if x || y {
@@ -300,6 +302,7 @@ func (s *Scheduler) compareSlot(a, b *waiter) int {
 	return cmp.Or(
 		cmp.Compare(b.req.Priority, a.req.Priority),
 		cmp.Compare(s.runningShare(a.req), s.runningShare(b.req)),
+		s.lastServed(a.req).Compare(s.lastServed(b.req)),
 	)
 }
 
@@ -322,7 +325,13 @@ func (s *Scheduler) overdue(w *waiter) bool {
 // every slot of a model that serves one request at a time.
 func (s *Scheduler) starved(w *waiter) bool {
 	return s.overdue(w) && s.runningShare(w.req) == 0 &&
-		time.Since(s.served[share{w.req.App, w.req.Model}]) >= s.cfg.FairnessWait
+		time.Since(s.lastServed(w.req)) >= s.cfg.FairnessWait
+}
+
+// lastServed is when a request of req's app on req's model last ended, or the
+// zero time if none has.
+func (s *Scheduler) lastServed(req Request) time.Time {
+	return s.served[share{req.App, req.Model}]
 }
 
 // inTurn reports whether the model the last switch loaded is still within its
