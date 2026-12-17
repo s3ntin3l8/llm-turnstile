@@ -388,3 +388,54 @@ func TestUrgencyIsAskedBeforeEveryGrant(t *testing.T) {
 		a4.wantWaiting()
 	})
 }
+
+// wantTurns releases the running request of model b, one at a time, and checks
+// which app gets the slot next.
+func (h *harness) wantTurns(running *pending, queued map[string][]*pending, apps ...string) *pending {
+	h.t.Helper()
+	for _, app := range apps {
+		h.wait(time.Second) // so that no two requests end at the same time
+		running.release()
+		running, queued[app] = queued[app][0], queued[app][1:]
+		running.wantGranted()
+	}
+	return running
+}
+
+func TestAppsTakeTurnsOnASingleSlot(t *testing.T) {
+	run(t, func(h *harness) {
+		one := h.backlog(6, "app-one", prioNorm, "b")
+		h.wait(load)
+		queued := map[string][]*pending{"app-one": one[1:]}
+		// Alone, an app is served in the order of its requests.
+		running := h.wantTurns(one[0], queued, "app-one", "app-one")
+
+		// A late second app gets the next slot, and from then on they alternate.
+		queued["app-two"] = h.backlog(3, "app-two", prioNorm, "b")
+		running = h.wantTurns(running, queued, "app-two", "app-one", "app-two")
+
+		queued["app-three"] = h.backlog(2, "app-three", prioNorm, "b")
+		h.wantTurns(running, queued, "app-three", "app-one", "app-two", "app-three", "app-one")
+	})
+}
+
+// With two slots and three apps the counts tie at every release.
+func TestAppsTakeTurnsWhenTheCountsAreEqual(t *testing.T) {
+	run(t, func(h *harness) {
+		one := h.backlog(4, "app-one", prioNorm, "a")
+		two := h.backlog(4, "app-two", prioNorm, "a")
+		three := h.backlog(4, "app-three", prioNorm, "a")
+		h.wait(load) // grants one of app-one and one of app-two
+		for _, turn := range []struct{ ends, starts *pending }{
+			{one[0], three[0]},
+			{two[0], one[1]},
+			{three[0], two[1]},
+			{one[1], three[1]},
+		} {
+			turn.starts.wantWaiting()
+			h.wait(time.Second)
+			turn.ends.release()
+			turn.starts.wantGranted()
+		}
+	})
+}
