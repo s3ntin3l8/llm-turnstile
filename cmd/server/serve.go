@@ -45,7 +45,7 @@ func timingsFrom(cfg config.Config) timings {
 		},
 		maxRequest: config.Seconds(cfg.Limits.MaxRequestSecs),
 		body:       2 * time.Minute,
-		list:       3 * time.Second,
+		list:       12 * time.Second, // covers the list's 10 s retry window
 		shutdown:   shutdownTimeout,
 	}
 }

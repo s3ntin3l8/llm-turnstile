@@ -44,6 +44,20 @@ func TestConfiguredEmbeddingModelStaysWhateverItsType(t *testing.T) {
 	})
 }
 
+// A configured chat model is unloaded on a switch whatever type the server
+// reports for it.
+func TestConfiguredChatModelGoesWhateverItsType(t *testing.T) {
+	run(t, func(h *harness) {
+		h.f.add("b")
+		h.f.notLLM["b"] = true
+		h.f.add("e")
+		a := h.acquire("a")
+		h.wait(load)
+		a.wantGranted()
+		h.wantCalls("unload b, load a")
+	})
+}
+
 func TestEmbeddingLoadUnloadsNothing(t *testing.T) {
 	run(t, func(h *harness) {
 		h.f.add("a")

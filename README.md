@@ -22,9 +22,11 @@ model is loaded and has room, and only the proxy loads and unloads models.
 - A request for another model waits until the running ones are done. Only then is
   the model swapped, with explicit unload and load calls.
 - One large model is loaded at a time, because LM Studio's explicit load does not
-  evict anything. A swap to a chat model therefore unloads **every other loaded
-  model of type `llm`, including one that is not in `config.yaml` or that you
-  loaded by hand.** Embedding models, and models of other types, are left alone.
+  evict anything. A swap to a chat model therefore unloads **every other
+  configured chat model that is loaded, whatever type LM Studio reports for it,
+  and every other loaded model of type `llm` that is not in `config.yaml`, such
+  as one you loaded by hand.** Configured embedding models, and unconfigured
+  models of other types, are left alone.
 - A configured model that has had nothing running or waiting for
   `idleUnloadSecs` (an hour by default) is unloaded, so that it does not keep the
   GPU. Models that are not in `config.yaml` are never unloaded for being idle.

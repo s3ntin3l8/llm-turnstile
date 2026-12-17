@@ -208,7 +208,7 @@ func (s *Scheduler) step() {
 // for IdleUnload, if nothing runs and nothing waits. If it cannot start now, it
 // is tried again at the next event or when the next model falls idle.
 func (s *Scheduler) unloadIdle() {
-	if s.closing || s.op != nil || len(s.running) > 0 || len(s.queue) > 0 {
+	if s.closing || s.op != nil || len(s.running) > 0 {
 		return
 	}
 	var due []string
@@ -294,8 +294,8 @@ func (s *Scheduler) change(model string, idle []string) opResult {
 	}
 	// Which models to unload is decided from a list read now. Loading a model
 	// evicts nothing, so a chat switch unloads every other large model, whether
-	// it is configured or not. A configured embedding model stays, whatever type
-	// the server gives it.
+	// it is configured or not. A configured chat model goes whatever type the
+	// server gives it, and a configured embedding model stays.
 	var unloads []string
 	switch {
 	case len(idle) > 0:
@@ -314,7 +314,10 @@ func (s *Scheduler) change(model string, idle []string) opResult {
 			return opResult{changeErr: fmt.Errorf("list models: %w", err)}
 		}
 		for _, m := range models {
-			if !m.LLM || m.Name == model || s.limit(m.Name) > 0 && !s.isChat(m.Name) {
+			// A configured chat model goes whatever type the server reports; one
+			// that is not configured only if it is an llm; an embedding model
+			// that is configured never.
+			if m.Name == model || s.limit(m.Name) > 0 && !s.isChat(m.Name) || s.limit(m.Name) == 0 && !m.LLM {
 				continue
 			}
 			if s.limit(m.Name) == 0 {
