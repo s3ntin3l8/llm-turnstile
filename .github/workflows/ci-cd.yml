@@ -10,6 +10,16 @@ permissions:
   contents: read
 
 jobs:
+  # File-size ratchet: no file may pass 1200 code lines; files already over are
+  # baselined in .filelength-baseline.json and may only shrink.
+  file-length:
+    name: File length
+    permissions:
+      contents: read
+    uses: s3ntin3l8/.github/.github/workflows/file-length.yml@main
+    with:
+      version: v0.3.0
+
   test-go:
     permissions:
       contents: read
