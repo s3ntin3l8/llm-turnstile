@@ -19,6 +19,7 @@ jobs:
     uses: s3ntin3l8/.github/.github/workflows/file-length.yml@main
     with:
       version: v0.3.0
+      strict: true
 
   test-go:
     permissions:
