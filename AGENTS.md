@@ -11,7 +11,7 @@ tests, docs, issues and pull requests.
 
 ## File size
 
-No source or test file may pass 1200 code lines (blank and comment-only lines excluded; tests count). Files already over the limit are recorded in `.filelength-baseline.json` and may only shrink: put new code in a sibling file and never raise a baseline entry. After splitting a baselined file, run `filelength -update` (install a [release](https://github.com/s3ntin3l8/filelength/releases), or `go run github.com/s3ntin3l8/filelength/cmd/filelength@v0.3.0 -update`). The check runs as the `filelength` pre-commit hook and as the `file-length` CI job, which also refuses an added or raised baseline entry. A new project starts with an empty baseline; keep it that way.
+No source or test file may pass 1200 code lines (blank and comment-only lines excluded; tests count). Files already over the limit are recorded in `.filelength-baseline.json` and may only shrink: put new code in a sibling file and never raise a baseline entry. After splitting a baselined file, run `filelength -update` (install a [release](https://github.com/s3ntin3l8/filelength/releases), or `go run github.com/s3ntin3l8/filelength/cmd/filelength@v0.4.0 -update`). The check runs as the `filelength` pre-commit hook and as the `file-length` CI job, which also refuses an added or raised baseline entry. A new project starts with an empty baseline; keep it that way.
 
 ## Commands (Makefile)
 
