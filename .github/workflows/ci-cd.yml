@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# A new push cancels the older run of the same pull request. run_id gives every
+# other run its own group, so pushes are never cancelled or dropped.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # File-size ratchet: no file may pass 1200 code lines; files already over are
   # baselined in .filelength-baseline.json and may only shrink.
@@ -47,6 +53,8 @@ jobs:
 
   build-docker:
     needs: [test-go, golangci-lint]
+    # Skipped on release-please pull requests: the code was tested on main.
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--')) }}
     permissions:
       contents: read
       packages: write
