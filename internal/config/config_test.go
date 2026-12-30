@@ -131,6 +131,28 @@ func TestLoadCommentOnlyFile(t *testing.T) {
 	}
 }
 
+// A second YAML document must not be silently ignored: the server would run
+// with the first document's settings while the file appears to set others.
+func TestLoadRejectsSecondDocument(t *testing.T) {
+	cases := map[string]string{
+		"second document":       minimal + "---\nlistenAddr: \":9999\"\n",
+		"invalid second":        minimal + "---\n: : : not yaml [\n",
+		"config in second only": "---\n# nothing here\n---\n" + minimal,
+		"scalar second":         minimal + "---\njust a string\n",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(writeConfig(t, content)); err == nil {
+				t.Error("Load succeeded, want an error")
+			}
+		})
+	}
+	// An empty trailing document sets nothing and stays allowed.
+	if _, err := Load(writeConfig(t, minimal+"---\n# nothing after this\n")); err != nil {
+		t.Errorf("empty trailing document: %v", err)
+	}
+}
+
 func TestLoadExample(t *testing.T) {
 	t.Setenv("APP_ONE_API_KEY", "placeholder-one")
 	t.Setenv("APP_TWO_API_KEY", "placeholder-two")

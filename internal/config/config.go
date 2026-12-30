@@ -179,6 +179,16 @@ func Load(path string) (Config, error) {
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return cfg, fmt.Errorf("parse config: %w", redact(err))
 	}
+	// The file is one document. Anything after it -- a second document from
+	// concatenated files, say -- must not be silently ignored, or the server
+	// would run with settings other than the ones the file appears to set.
+	// An empty trailing document (a lone "---") sets nothing and is allowed.
+	var extra any
+	if err := dec.Decode(&extra); err != nil && !errors.Is(err, io.EOF) {
+		return cfg, fmt.Errorf("parse config: %w", redact(err))
+	} else if extra != nil {
+		return cfg, errors.New("parse config: the file must contain a single YAML document")
+	}
 
 	if err := cfg.validate(); err != nil {
 		return cfg, err
