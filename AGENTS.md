@@ -71,6 +71,8 @@ this list as the codebase grows:
 - **Response-writer wrappers must implement `Unwrap`.** `http.ResponseController` needs it to
   reach the underlying writer for flushing, deadlines and streaming.
 - **Unknown config keys are an error.** A typo must not silently fall back to a default.
+  The config file is a single YAML document: a second document is an error too, not
+  silently ignored (an empty trailing document sets nothing and is allowed).
 - **Services that stream long responses must override the default 15 s write timeout**, or the
   server cuts the response off.
 - **Only the scheduler loads or unloads, and a load or unload runs alone.** A request for a model
